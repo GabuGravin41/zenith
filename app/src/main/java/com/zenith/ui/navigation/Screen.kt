@@ -26,5 +26,6 @@ sealed class Screen(val route: String, val title: String) {
     // Details
     object TransactionDetail : Screen("transaction_detail/{id}", "Transaction Details")
     object PartyLedger : Screen("party_ledger", "Party Ledger")
+    object PartyStatement : Screen("party_statement/{partyName}", "Party Statement")
     object TransactionFees : Screen("transaction_fees", "Fees & Charges")
 }

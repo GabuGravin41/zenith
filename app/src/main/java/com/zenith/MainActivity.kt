@@ -167,6 +167,23 @@ fun MainScreen(viewModel: MainViewModel, onCheckPermissions: () -> Unit) {
                     PartyLedgerScreen(
                         viewModel = viewModel,
                         onNavigateBack = { navController.popBackStack() },
+                        onNavigateToDetail = { id -> navController.navigate("transaction_detail/$id") },
+                        onOpenStatement = { partyName ->
+                            val encoded = java.net.URLEncoder.encode(partyName, "UTF-8")
+                            navController.navigate("party_statement/$encoded")
+                        }
+                    )
+                }
+                composable(
+                    Screen.PartyStatement.route,
+                    arguments = listOf(navArgument("partyName") { type = NavType.StringType })
+                ) { backStackEntry ->
+                    val raw = backStackEntry.arguments?.getString("partyName") ?: ""
+                    val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+                    PartyStatementScreen(
+                        partyName = decoded,
+                        viewModel = viewModel,
+                        onNavigateBack = { navController.popBackStack() },
                         onNavigateToDetail = { id -> navController.navigate("transaction_detail/$id") }
                     )
                 }

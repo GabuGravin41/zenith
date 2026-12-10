@@ -85,4 +85,44 @@ class SmsParserTest {
         val otpSms = "Your I&M Bank OTP is 482910. Valid for 5 minutes."
         assertNull("OTP must not parse as transaction", SmsParser.parseSingleSms(otpSms, "I&M Bank", null))
     }
+
+    @Test
+    fun partyLedgerSeparatesOwnBanksAndTracksFees() {
+        val txs = listOf(
+            com.zenith.data.local.TransactionEntity(
+                id = "1", date = 1700000000000L, amount = 5000.0, type = "DEBIT",
+                description = "Sent to Equity Bank", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 33.0, partyName = "Equity Bank"
+            ),
+            com.zenith.data.local.TransactionEntity(
+                id = "2", date = 1700001000000L, amount = 2000.0, type = "CREDIT",
+                description = "Received from Equity Bank", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 0.0, partyName = "Equity Bank"
+            ),
+            com.zenith.data.local.TransactionEntity(
+                id = "3", date = 1700002000000L, amount = 1500.0, type = "CREDIT",
+                description = "Received from Nikki Nyouncho", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 0.0, partyName = "Nikki Nyouncho"
+            ),
+            com.zenith.data.local.TransactionEntity(
+                id = "4", date = 1700003000000L, amount = 4000.0, type = "DEBIT",
+                description = "Sent to NIKKI NYOUNCHO", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 57.0, partyName = "NIKKI NYOUNCHO"
+            )
+        )
+
+        val ledgers = com.zenith.domain.PartyLedgerEngine.buildLedgers(txs, emptyList())
+        val equity = ledgers.find { it.name.contains("Equity", ignoreCase = true) }!!
+        val nikki = ledgers.find { it.name.contains("Nikki", ignoreCase = true) }!!
+
+        assertTrue("Equity should auto-detect as self bank", equity.isSelfAccount)
+        assertEquals(3000.0, equity.net, 0.01)
+        assertEquals(33.0, equity.totalFees, 0.01)
+
+        assertFalse("Nikki should be a person, not a bank", nikki.isSelfAccount)
+        assertEquals(2500.0, nikki.net, 0.01)
+        assertEquals(1500.0, nikki.received, 0.01)
+        assertEquals(4000.0, nikki.sent, 0.01)
+        assertEquals(57.0, nikki.totalFees, 0.01)
+    }
 }

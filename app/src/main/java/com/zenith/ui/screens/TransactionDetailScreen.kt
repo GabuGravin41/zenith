@@ -137,6 +137,17 @@ fun TransactionDetailScreen(transactionId: String, viewModel: MainViewModel, onB
                     DetailRow("Category", category.label)
                     DetailRow("Reference", transaction.reference ?: "N/A")
                     DetailRow("Type", transaction.type)
+
+                    if (transaction.fee > 0) {
+                        DetailRow(
+                            "Transaction Fee",
+                            if (isPrivacyMode) "****" else "Ksh ${String.format("%,.2f", transaction.fee)}"
+                        )
+                        DetailRow(
+                            "Total Cost (Amt + Fee)",
+                            if (isPrivacyMode) "****" else "Ksh ${String.format("%,.2f", transaction.amount + transaction.fee)}"
+                        )
+                    }
                     
                     if (transaction.balance != null) {
                         DetailRow("Account Balance", if (isPrivacyMode) "****" else "Ksh ${String.format("%,.2f", transaction.balance)}")

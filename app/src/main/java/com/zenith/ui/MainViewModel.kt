@@ -83,7 +83,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PartyOverrideEntity(
                     partyName = partyName,
                     isDismissed = existing?.isDismissed ?: false,
-                    isFlipped = !currentlyFlipped
+                    isFlipped = !currentlyFlipped,
+                    isSelfAccount = existing?.isSelfAccount
                 )
             )
         }
@@ -96,7 +97,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PartyOverrideEntity(
                     partyName = partyName,
                     isDismissed = true,
-                    isFlipped = existing?.isFlipped ?: false
+                    isFlipped = existing?.isFlipped ?: false,
+                    isSelfAccount = existing?.isSelfAccount
+                )
+            )
+        }
+    }
+
+    fun setPartySelfAccount(partyName: String, isSelfAccount: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = partyOverrides.value.find { it.partyName == partyName }
+            db.partyOverrideDao().upsert(
+                PartyOverrideEntity(
+                    partyName = partyName,
+                    isDismissed = existing?.isDismissed ?: false,
+                    isFlipped = existing?.isFlipped ?: false,
+                    isSelfAccount = isSelfAccount
                 )
             )
         }
@@ -105,7 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreParty(partyName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = partyOverrides.value.find { it.partyName == partyName }
-            if (existing != null && existing.isFlipped) {
+            if (existing != null && (existing.isFlipped || existing.isSelfAccount != null)) {
                 db.partyOverrideDao().upsert(existing.copy(isDismissed = false))
             } else {
                 db.partyOverrideDao().delete(partyName)

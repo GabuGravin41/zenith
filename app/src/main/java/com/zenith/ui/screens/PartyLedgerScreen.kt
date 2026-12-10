@@ -15,42 +15,39 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.zenith.data.local.TransactionEntity
-import com.zenith.domain.NameMatcher
+import com.zenith.domain.PartyLedgerEngine
+import com.zenith.domain.PartyLedgerSummary
 import com.zenith.ui.MainViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
-
-private data class PartyEntry(
-    val name: String,
-    val sent: Double,
-    val received: Double,
-    val net: Double,          // positive = they owe you, negative = you owe them
-    val recentTxs: List<TransactionEntity> = emptyList()
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PartyLedgerScreen(
     viewModel: MainViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToDetail: (String) -> Unit
+    onNavigateToDetail: (String) -> Unit,
+    onOpenStatement: (String) -> Unit
 ) {
     val transactions by viewModel.transactions.collectAsState()
+    val partyOverrides by viewModel.partyOverrides.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedParty by remember { mutableStateOf<String?>(null) }
     var showHiddenDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(0) } // 0 = People & Debts, 1 = My Banks (Self-Transfers)
 
-    // Timeline filter for party debts
     val timelineOptions = listOf("3M", "6M", "1Y", "All")
     var selectedTimeline by remember { mutableStateOf("All") }
+
     val timeFilteredTransactions = remember(transactions, selectedTimeline) {
         val now = System.currentTimeMillis()
         val cutoff = when (selectedTimeline) {
@@ -62,25 +59,40 @@ fun PartyLedgerScreen(
         if (selectedTimeline == "All") transactions else transactions.filter { it.date >= cutoff }
     }
 
-    // Persistent overrides from Room Database (survives app restarts)
-    val partyOverrides by viewModel.partyOverrides.collectAsState()
-    val dismissedSet = remember(partyOverrides) {
-        partyOverrides.filter { it.isDismissed }.map { it.partyName }.toSet()
+    val allLedgers = remember(timeFilteredTransactions, partyOverrides) {
+        PartyLedgerEngine.buildLedgers(timeFilteredTransactions, partyOverrides)
     }
-    val flippedSet = remember(partyOverrides) {
-        partyOverrides.filter { it.isFlipped }.map { it.partyName }.toSet()
+
+    val dismissedNames = remember(partyOverrides) {
+        partyOverrides.filter { it.isDismissed }.map { it.partyName }.sorted()
     }
+
+    val peopleLedgers = remember(allLedgers) {
+        allLedgers.filter { !it.isDismissed && !it.isSelfAccount }
+    }
+    val bankLedgers = remember(allLedgers) {
+        allLedgers.filter { !it.isDismissed && it.isSelfAccount }
+    }
+
+    val activeSourceList = if (selectedTab == 0) peopleLedgers else bankLedgers
+    val displayList = remember(activeSourceList, searchQuery) {
+        if (searchQuery.isBlank()) activeSourceList
+        else activeSourceList.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    }
+
+    fun fmt(amount: Double): String =
+        if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", amount)}"
 
     if (showHiddenDialog) {
         AlertDialog(
             onDismissRequest = { showHiddenDialog = false },
-            title = { Text("Hidden Parties (${dismissedSet.size})", fontWeight = FontWeight.Bold) },
+            title = { Text("Hidden Parties (${dismissedNames.size})", fontWeight = FontWeight.Bold) },
             text = {
-                if (dismissedSet.isEmpty()) {
+                if (dismissedNames.isEmpty()) {
                     Text("No hidden parties.", color = Color.Gray)
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(dismissedSet.sorted()) { hiddenName ->
+                        items(dismissedNames) { hiddenName ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -106,62 +118,21 @@ fun PartyLedgerScreen(
         )
     }
 
-    // Build one PartyEntry per person — fuzzy name deduplication via NameMatcher (no AI)
-    val partyLedgers: List<PartyEntry> = remember(timeFilteredTransactions) {
-        // Step 1: collect all raw name → transactions pairs
-        val rawMap = mutableMapOf<String, MutableList<TransactionEntity>>()
-        for (tx in timeFilteredTransactions) {
-            val rawName: String? = tx.partyName?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val desc = tx.description
-                    when {
-                        desc.startsWith("Sent to ", ignoreCase = true)       -> desc.removePrefix("Sent to ").trim()
-                        desc.startsWith("Received from ", ignoreCase = true)  -> desc.removePrefix("Received from ").trim()
-                        desc.startsWith("Paid to ", ignoreCase = true)        -> desc.removePrefix("Paid to ").trim()
-                        else -> null
-                    }
-                }
-            if (rawName != null) {
-                rawMap.getOrPut(rawName.trim()) { mutableListOf() }.add(tx)
-            }
-        }
-        // Step 2: cluster raw names into canonical names using fuzzy matching
-        val clusters = NameMatcher.groupByCanonicalName(rawMap.keys.toList())
-        // Step 3: merge transactions under each canonical name, compute net
-        clusters.map { (canonical, variants) ->
-            val allTx = variants.flatMap { rawMap[it] ?: emptyList() }
-            val sent     = allTx.filter { it.type == "DEBIT"  }.sumOf { it.amount }
-            val received = allTx.filter { it.type == "CREDIT" }.sumOf { it.amount }
-            val recent   = allTx.sortedByDescending { it.date }.take(5)
-            PartyEntry(name = canonical, sent = sent, received = received, net = sent - received, recentTxs = recent)
-        }.sortedByDescending { abs(it.net) }
-    }
-
-    // Apply search + dismissed filter + flip overrides
-    val displayList: List<PartyEntry> = remember(partyLedgers, searchQuery, dismissedSet, flippedSet) {
-        partyLedgers
-            .filter { it.name !in dismissedSet }
-            .filter { searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) }
-            .map { entry ->
-                if (entry.name in flippedSet) entry.copy(net = -entry.net) else entry
-            }
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Party Ledger & Debts", fontWeight = FontWeight.Bold) },
+                title = { Text("Ledger & Transfers", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
-                    if (dismissedSet.isNotEmpty()) {
+                    if (dismissedNames.isNotEmpty()) {
                         TextButton(onClick = { showHiddenDialog = true }) {
                             Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Hidden (${dismissedSet.size})", style = MaterialTheme.typography.labelMedium)
+                            Text("Hidden (${dismissedNames.size})", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     IconButton(onClick = { viewModel.togglePrivacyMode() }) {
@@ -179,12 +150,34 @@ fun PartyLedgerScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(16.dp)
+                .padding(horizontal = 16.dp)
         ) {
+            // ── Segmented Tabs: People vs My Banks (Self-Transfers) ──
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0; selectedParty = null },
+                    text = { Text("People (${peopleLedgers.size})", fontWeight = FontWeight.Bold) }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1; selectedParty = null },
+                    text = { Text("My Banks (${bankLedgers.size})", fontWeight = FontWeight.Bold) }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Search person or business...") },
+                label = { Text(if (selectedTab == 0) "Search person or business..." else "Search your bank or wallet...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -198,7 +191,7 @@ fun PartyLedgerScreen(
                 singleLine = true
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -224,211 +217,74 @@ fun PartyLedgerScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
             if (displayList.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No transactions found for individuals.", color = Color.Gray)
+                    Text(
+                        if (selectedTab == 0) "No person transactions in this period."
+                        else "No self-bank transfers detected yet. Tap any entry in People and choose 'Mark as My Bank'.",
+                        color = Color.Gray,
+                        modifier = Modifier.padding(24.dp)
+                    )
                 }
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(displayList, key = { it.name }) { entry ->
-                        val isExpanded = selectedParty == entry.name
-                        val netAbs = abs(entry.net)
+                    // ── Summary Banner for My Banks (Self-Transfers) ──
+                    if (selectedTab == 1) {
+                        item(key = "self_bank_summary") {
+                            val totalToBanks = bankLedgers.sumOf { it.sent }
+                            val totalFromBanks = bankLedgers.sumOf { it.received }
+                            val netInBanks = totalToBanks - totalFromBanks
+                            val bankFees = bankLedgers.sumOf { it.totalFees }
 
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selectedParty = if (isExpanded) null else entry.name },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isExpanded)
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                else
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            )
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-
-                                // ── Header row ──
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.linearGradient(listOf(Color(0xFF1E3A8A), Color(0xFF0F172A)))
+                                        )
+                                        .padding(18.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        val iconColor = when {
-                                            entry.net > 0 -> Color(0xFF10B981)
-                                            entry.net < 0 -> Color(0xFFEF4444)
-                                            else -> Color.Gray
-                                        }
-                                        Surface(
-                                            modifier = Modifier.size(42.dp),
-                                            shape = CircleShape,
-                                            color = iconColor.copy(alpha = 0.15f)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = when {
-                                                        entry.net > 0 -> Icons.Default.CallMade
-                                                        entry.net < 0 -> Icons.Default.CallReceived
-                                                        else -> Icons.Default.SyncAlt
-                                                    },
-                                                    contentDescription = null,
-                                                    tint = iconColor,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(Modifier.width(12.dp))
-
-                                        Column {
-                                            Text(
-                                                text = entry.name,
-                                                fontWeight = FontWeight.Bold,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val label = when {
-                                                entry.net > 0 -> "Owes you money"
-                                                entry.net < 0 -> "You owe them"
-                                                else -> "Settled (0 KES)"
-                                            }
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = when {
-                                                    entry.net > 0 -> Color(0xFF10B981)
-                                                    entry.net < 0 -> Color(0xFFEF4444)
-                                                    else -> Color.Gray
-                                                },
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        val netStr = if (isPrivacyMode) "••••"
-                                            else "KES ${String.format("%,.0f", netAbs)}"
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(
-                                            text = netStr,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = when {
-                                                entry.net > 0 -> Color(0xFF10B981)
-                                                entry.net < 0 -> Color(0xFFEF4444)
-                                                else -> MaterialTheme.colorScheme.onSurface
-                                            }
+                                            "Own-Bank Transfer Summary",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color.White.copy(alpha = 0.75f)
                                         )
-                                        Text(
-                                            text = "Net Balance",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.Gray
-                                        )
-                                    }
-                                }
-
-                                // ── Expanded detail ──
-                                AnimatedVisibility(visible = isExpanded) {
-                                    Column(modifier = Modifier.padding(top = 16.dp)) {
-                                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                                        // Sent / Received breakdown
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Column {
-                                                Text("Total Sent To", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                                Text(
-                                                    text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.0f", entry.sent)}",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFFEF4444)
-                                                )
+                                                Text("Moved To Banks", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                                                Text(fmt(totalToBanks), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
                                             }
                                             Column(horizontalAlignment = Alignment.End) {
-                                                Text("Total Received From", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                                Text(
-                                                    text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.0f", entry.received)}",
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF10B981)
-                                                )
+                                                Text("Pulled From Banks", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                                                Text(fmt(totalFromBanks), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80))
                                             }
                                         }
-
-                                        Spacer(Modifier.height(12.dp))
-
-                                        // Recent transactions
-                                        Text(
-                                            text = "Recent Transactions with ${entry.name}:",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-
-                                        val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
-                                        entry.recentTxs.forEach { tx ->
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp)
-                                                    .clickable { onNavigateToDetail(tx.id) },
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column {
-                                                    Text(sdf.format(Date(tx.date)), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                                    Text(tx.category, style = MaterialTheme.typography.bodySmall)
-                                                }
-                                                val sign = if (tx.type == "CREDIT") "+" else "-"
-                                                val amtStr = if (isPrivacyMode) "••••" else "KES ${String.format("%,.0f", tx.amount)}"
-                                                Text(
-                                                    text = "$sign$amtStr",
-                                                    color = if (tx.type == "CREDIT") Color(0xFF10B981) else Color(0xFFEF4444),
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.bodyMedium
-                                                )
-                                            }
-                                        }
-
-                                        // ── Action buttons ──
-                                        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            val isFlipped = entry.name in flippedSet
-                                            OutlinedButton(
-                                                onClick = {
-                                                    viewModel.toggleFlipParty(entry.name, isFlipped)
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(12.dp)
-                                            ) {
-                                                Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(if (isFlipped) "Un-flip" else "Flip Direction", style = MaterialTheme.typography.labelSmall)
+                                            Column {
+                                                Text("Net Retained in Banks", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                                                Text(fmt(netInBanks), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = Color.White)
                                             }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    viewModel.dismissParty(entry.name)
-                                                    selectedParty = null
-                                                },
-                                                modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(12.dp),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444))
-                                            ) {
-                                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Remove", style = MaterialTheme.typography.labelSmall)
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text("Transfer Fees Paid", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
+                                                Text(fmt(bankFees), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
                                             }
                                         }
                                     }
@@ -436,7 +292,274 @@ fun PartyLedgerScreen(
                             }
                         }
                     }
+
+                    items(displayList, key = { it.name }) { entry ->
+                        PartyLedgerCard(
+                            entry = entry,
+                            isExpanded = selectedParty == entry.name,
+                            isPrivacyMode = isPrivacyMode,
+                            onToggleExpand = {
+                                selectedParty = if (selectedParty == entry.name) null else entry.name
+                            },
+                            onOpenStatement = { onOpenStatement(entry.name) },
+                            onNavigateToDetail = onNavigateToDetail,
+                            onFlip = { viewModel.toggleFlipParty(entry.name, entry.isFlipped) },
+                            onToggleSelfBank = {
+                                viewModel.setPartySelfAccount(entry.name, !entry.isSelfAccount)
+                                selectedParty = null
+                            },
+                            onRemove = {
+                                viewModel.dismissParty(entry.name)
+                                selectedParty = null
+                            }
+                        )
+                    }
                     item { Spacer(Modifier.height(60.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyLedgerCard(
+    entry: PartyLedgerSummary,
+    isExpanded: Boolean,
+    isPrivacyMode: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpenStatement: () -> Unit,
+    onNavigateToDetail: (String) -> Unit,
+    onFlip: () -> Unit,
+    onToggleSelfBank: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val netAbs = abs(entry.net)
+    val accentColor = when {
+        entry.isSelfAccount -> Color(0xFF3B82F6)
+        entry.net > 0 -> Color(0xFF10B981)
+        entry.net < 0 -> Color(0xFFEF4444)
+        else -> Color.Gray
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleExpand() },
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isExpanded)
+                MaterialTheme.colorScheme.surfaceVariant
+            else
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        color = accentColor.copy(alpha = 0.15f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = when {
+                                    entry.isSelfAccount -> Icons.Default.AccountBalance
+                                    entry.net > 0 -> Icons.Default.CallMade
+                                    entry.net < 0 -> Icons.Default.CallReceived
+                                    else -> Icons.Default.SyncAlt
+                                },
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Column {
+                        Text(
+                            text = entry.name,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val statusLabel = when {
+                            entry.isSelfAccount && entry.net >= 0 -> "Net moved in • ${entry.transactions.size} txs"
+                            entry.isSelfAccount -> "Net pulled out • ${entry.transactions.size} txs"
+                            entry.net > 0 -> "Owes you • ${entry.transactions.size} txs"
+                            entry.net < 0 -> "You owe them • ${entry.transactions.size} txs"
+                            else -> "Settled • ${entry.transactions.size} txs"
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = accentColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", netAbs)}",
+                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = accentColor
+                    )
+                    if (entry.totalFees > 0) {
+                        Text(
+                            text = if (isPrivacyMode) "Fees •••" else "Fees: KES ${String.format("%,.0f", entry.totalFees)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD97706),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text("Net Balance", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(modifier = Modifier.padding(top = 14.dp)) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                if (entry.isSelfAccount) "Deposited (${entry.sentCount})" else "You Sent (${entry.sentCount})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Gray
+                            )
+                            Text(
+                                text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", entry.sent)}",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFEF4444)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Fees", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                            Text(
+                                text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", entry.totalFees)}",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                if (entry.isSelfAccount) "Pulled (${entry.receivedCount})" else "They Sent (${entry.receivedCount})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Gray
+                            )
+                            Text(
+                                text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", entry.received)}",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF10B981)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // Prominent Full Statement button
+                    Button(
+                        onClick = onOpenStatement,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("View Full Statement (${entry.transactions.size} transactions)")
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val sdf = remember { SimpleDateFormat("dd MMM yyyy • hh:mm a", Locale.getDefault()) }
+                    entry.transactions.take(4).forEach { tx ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clickable { onNavigateToDetail(tx.id) },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sdf.format(Date(tx.date)), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                Text(
+                                    tx.category + if (tx.fee > 0) " • Fee ${if (isPrivacyMode) "••" else "KES ${String.format("%,.0f", tx.fee)}"}" else "",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            val sign = if (tx.type == "CREDIT") "+" else "-"
+                            val amtStr = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", tx.amount)}"
+                            Text(
+                                text = "$sign$amtStr",
+                                color = if (tx.type == "CREDIT") Color(0xFF10B981) else Color(0xFFEF4444),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onToggleSelfBank,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                if (entry.isSelfAccount) Icons.Default.Person else Icons.Default.AccountBalance,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (entry.isSelfAccount) "Not My Bank" else "My Bank",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onFlip,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (entry.isFlipped) "Un-flip" else "Flip",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRemove,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444))
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Hide", modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

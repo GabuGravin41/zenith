@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.Flow
 data class PartyOverrideEntity(
     @PrimaryKey val partyName: String,
     val isDismissed: Boolean = false,
-    val isFlipped: Boolean = false
+    val isFlipped: Boolean = false,
+    // null = auto-detect, true = user marked as My Bank / Self-Transfer, false = user marked as Person/External
+    val isSelfAccount: Boolean? = null
 )
 
 @Dao

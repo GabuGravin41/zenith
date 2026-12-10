@@ -190,12 +190,22 @@ fun TransactionRow(tx: TransactionEntity, isPrivacyMode: Boolean, onClick: () ->
                 }
             }
             val isCredit = tx.type == "CREDIT"
-            Text(
-                if (isPrivacyMode) "***" else "${if (isCredit) "+" else "-"} Ksh ${String.format("%,.0f", tx.amount)}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = if (isCredit) Color(0xFF10B981) else Color(0xFFEF4444)
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    if (isPrivacyMode) "***" else "${if (isCredit) "+" else "-"} Ksh ${String.format("%,.2f", tx.amount)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCredit) Color(0xFF10B981) else Color(0xFFEF4444)
+                )
+                if (tx.fee > 0) {
+                    Text(
+                        if (isPrivacyMode) "Fee ***" else "Fee Ksh ${String.format("%,.2f", tx.fee)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD97706),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }
