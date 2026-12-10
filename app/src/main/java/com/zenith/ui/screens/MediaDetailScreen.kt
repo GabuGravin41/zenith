@@ -1,7 +1,10 @@
 package com.zenith.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import android.webkit.MimeTypeMap
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
@@ -62,9 +66,11 @@ fun MediaDetailScreen(typeLabel: String, viewModel: MainViewModel) {
         if (selectedFolder == "All") files else files.filter { it.folder == selectedFolder }
     }
     val groupedByDate = remember(filteredFiles) {
-        filteredFiles.groupBy {
-            SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(it.modificationTime))
-        }.toList().sortedByDescending { it.first }
+        val sdf = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
+        filteredFiles
+            .groupBy { sdf.format(Date(it.modificationTime)) }
+            .toList()
+            .sortedByDescending { (_, group) -> group.maxOfOrNull { it.modificationTime } ?: 0L }
     }
 
     val folders = remember(files) {
@@ -267,39 +273,53 @@ fun MediaLightboxDialog(
         ) {
             // Media Display
             if (file.type == MediaType.VIDEOS) {
-                // Video preview with frame extraction + quick launch player
+                var isPlayingInline by remember(file.path) { mutableStateOf(false) }
+
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    val request = ImageRequest.Builder(context)
-                        .data(File(file.path))
-                        .decoderFactory(VideoFrameDecoder.Factory())
-                        .build()
-
-                    AsyncImage(
-                        model = request,
-                        contentDescription = "Video preview",
-                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                        contentScale = ContentScale.Fit
-                    )
-
-                    FloatingActionButton(
-                        onClick = {
-                            try {
-                                val f = File(file.path)
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", f)
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "video/*")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (isPlayingInline) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    setVideoURI(Uri.fromFile(File(file.path)))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = true
+                                        start()
+                                    }
                                 }
-                                context.startActivity(intent)
-                            } catch (e: Exception) { /* ignore */ }
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(64.dp)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Play Video", tint = Color.White, modifier = Modifier.size(36.dp))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                        )
+                    } else {
+                        val request = ImageRequest.Builder(context)
+                            .data(File(file.path))
+                            .decoderFactory(VideoFrameDecoder.Factory())
+                            .build()
+
+                        AsyncImage(
+                            model = request,
+                            contentDescription = "Video preview",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clickable { isPlayingInline = true },
+                            contentScale = ContentScale.Fit
+                        )
+
+                        FloatingActionButton(
+                            onClick = { isPlayingInline = true },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play Video", tint = Color.White, modifier = Modifier.size(36.dp))
+                        }
                     }
                 }
             } else {

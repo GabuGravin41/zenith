@@ -63,4 +63,26 @@ class SmsParserTest {
         assertEquals("Anis Ali", tx.partyName)
         assertEquals(1113.77, tx.balance!!, 0.01)
     }
+
+    @Test
+    fun parsesImBankDebitCreditAndMpesaTransfer() {
+        val debitSms = "Dear Customer, your I&M Bank account 0123***456 has been debited with KES 4,500.00 to M-PESA on 12/10/2026. Available balance is KES 28,450.00. Ref: IM998877"
+        val debitTx = SmsParser.parseSingleSms(debitSms, "I&M Bank", null)
+        assertNotNull("I&M Bank debit mentioning M-PESA should parse as IM_BANK", debitTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, debitTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, debitTx.type)
+        assertEquals(4500.0, debitTx.amount, 0.01)
+        assertEquals(28450.0, debitTx.balance!!, 0.01)
+        assertEquals("IM998877", debitTx.reference)
+
+        val creditSms = "Dear Customer, your I&M Bank account has been credited with KES 50,000.00 from ACME CORP on 01/11/2026. Available balance is KES 78,450.00."
+        val creditTx = SmsParser.parseSingleSms(creditSms, "IMBANK", null)
+        assertNotNull(creditTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, creditTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, creditTx.type)
+        assertEquals(50000.0, creditTx.amount, 0.01)
+
+        val otpSms = "Your I&M Bank OTP is 482910. Valid for 5 minutes."
+        assertNull("OTP must not parse as transaction", SmsParser.parseSingleSms(otpSms, "I&M Bank", null))
+    }
 }

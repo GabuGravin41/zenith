@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,21 @@ fun PartyLedgerScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedParty by remember { mutableStateOf<String?>(null) }
+    var showHiddenDialog by remember { mutableStateOf(false) }
+
+    // Timeline filter for party debts
+    val timelineOptions = listOf("3M", "6M", "1Y", "All")
+    var selectedTimeline by remember { mutableStateOf("All") }
+    val timeFilteredTransactions = remember(transactions, selectedTimeline) {
+        val now = System.currentTimeMillis()
+        val cutoff = when (selectedTimeline) {
+            "3M" -> now - 90L * 24 * 60 * 60 * 1000
+            "6M" -> now - 180L * 24 * 60 * 60 * 1000
+            "1Y" -> now - 365L * 24 * 60 * 60 * 1000
+            else -> 0L
+        }
+        if (selectedTimeline == "All") transactions else transactions.filter { it.date >= cutoff }
+    }
 
     // Persistent overrides from Room Database (survives app restarts)
     val partyOverrides by viewModel.partyOverrides.collectAsState()
@@ -55,11 +71,46 @@ fun PartyLedgerScreen(
         partyOverrides.filter { it.isFlipped }.map { it.partyName }.toSet()
     }
 
+    if (showHiddenDialog) {
+        AlertDialog(
+            onDismissRequest = { showHiddenDialog = false },
+            title = { Text("Hidden Parties (${dismissedSet.size})", fontWeight = FontWeight.Bold) },
+            text = {
+                if (dismissedSet.isEmpty()) {
+                    Text("No hidden parties.", color = Color.Gray)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(dismissedSet.sorted()) { hiddenName ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    hiddenName,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                TextButton(onClick = { viewModel.restoreParty(hiddenName) }) {
+                                    Text("Restore")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHiddenDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
     // Build one PartyEntry per person — fuzzy name deduplication via NameMatcher (no AI)
-    val partyLedgers: List<PartyEntry> = remember(transactions) {
+    val partyLedgers: List<PartyEntry> = remember(timeFilteredTransactions) {
         // Step 1: collect all raw name → transactions pairs
         val rawMap = mutableMapOf<String, MutableList<TransactionEntity>>()
-        for (tx in transactions) {
+        for (tx in timeFilteredTransactions) {
             val rawName: String? = tx.partyName?.takeIf { it.isNotBlank() }
                 ?: run {
                     val desc = tx.description
@@ -106,6 +157,13 @@ fun PartyLedgerScreen(
                     }
                 },
                 actions = {
+                    if (dismissedSet.isNotEmpty()) {
+                        TextButton(onClick = { showHiddenDialog = true }) {
+                            Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Hidden (${dismissedSet.size})", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     IconButton(onClick = { viewModel.togglePrivacyMode() }) {
                         Icon(
                             if (isPrivacyMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -140,7 +198,33 @@ fun PartyLedgerScreen(
                 singleLine = true
             )
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(timelineOptions) { opt ->
+                    FilterChip(
+                        selected = selectedTimeline == opt,
+                        onClick = { selectedTimeline = opt },
+                        label = {
+                            Text(
+                                when (opt) {
+                                    "3M" -> "3 Months"
+                                    "6M" -> "6 Months"
+                                    "1Y" -> "1 Year"
+                                    else -> "All Time"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             if (displayList.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

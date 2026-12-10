@@ -30,6 +30,36 @@ fun ProfileScreen(viewModel: MainViewModel) {
     val transactions by viewModel.transactions.collectAsState()
     val mediaFiles by viewModel.mediaFiles.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
+    val userName by viewModel.userName.collectAsState()
+
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var draftName by remember { mutableStateOf("") }
+
+    if (showEditNameDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditNameDialog = false },
+            title = { Text("Your Display Name", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    label = { Text("First name or nickname") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.saveUserName(draftName)
+                    showEditNameDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditNameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     // Real dynamic stats derived from local SQLite Room DB
     val txCount = transactions.size
@@ -97,7 +127,26 @@ fun ProfileScreen(viewModel: MainViewModel) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("Dalton", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable {
+                        draftName = userName
+                        showEditNameDialog = true
+                    }
+                ) {
+                    Text(
+                        userName.ifBlank { "Set Your Name" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "Edit Name",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text("Active since $activeSince", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         }
@@ -167,7 +216,7 @@ fun ProfileScreen(viewModel: MainViewModel) {
 
             ProfileMenuItem(
                 title = "SMS Parser",
-                subtitle = "Multi-Bank Parser (M-Pesa, KCB, Equity, Co-op, NCBA, Stanbic, Absa)",
+                subtitle = "Multi-Bank (M-Pesa, I&M Bank, KCB, Equity, Co-op, NCBA, Stanbic, Absa, Airtel)",
                 icon = Icons.Default.Receipt
             )
 

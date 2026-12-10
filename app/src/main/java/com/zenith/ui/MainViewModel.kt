@@ -47,6 +47,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val aiProviderUrl: StateFlow<String?> = settingsManager.aiProviderUrl
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "https://openrouter.ai/api/v1")
 
+    val userName: StateFlow<String> = settingsManager.userName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    fun saveUserName(name: String) {
+        viewModelScope.launch { settingsManager.saveUserName(name) }
+    }
+
     private val _mediaFilters = MutableStateFlow<List<MediaFilterEntity>>(emptyList())
     val mediaFilters: StateFlow<List<MediaFilterEntity>> = _mediaFilters.asStateFlow()
 
@@ -92,6 +99,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isFlipped = existing?.isFlipped ?: false
                 )
             )
+        }
+    }
+
+    fun restoreParty(partyName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = partyOverrides.value.find { it.partyName == partyName }
+            if (existing != null && existing.isFlipped) {
+                db.partyOverrideDao().upsert(existing.copy(isDismissed = false))
+            } else {
+                db.partyOverrideDao().delete(partyName)
+            }
         }
     }
 

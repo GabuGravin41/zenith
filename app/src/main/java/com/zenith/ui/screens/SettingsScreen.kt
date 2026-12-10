@@ -21,13 +21,16 @@ import com.zenith.ui.MainViewModel
 fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val aiApiKey by viewModel.aiApiKey.collectAsState()
     val aiProviderUrl by viewModel.aiProviderUrl.collectAsState()
+    val userName by viewModel.userName.collectAsState()
     
     var apiKeyText by remember { mutableStateOf("") }
     var providerUrlText by remember { mutableStateOf("") }
+    var userNameText by remember { mutableStateOf("") }
     
-    LaunchedEffect(aiApiKey, aiProviderUrl) {
+    LaunchedEffect(aiApiKey, aiProviderUrl, userName) {
         apiKeyText = aiApiKey ?: ""
         providerUrlText = aiProviderUrl ?: "https://openrouter.ai/api/v1"
+        userNameText = userName
     }
 
     Scaffold(
@@ -50,6 +53,33 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            Text("Profile", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = userNameText,
+                        onValueChange = { userNameText = it },
+                        label = { Text("Display Name") },
+                        placeholder = { Text("Enter your name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Button(
+                        onClick = { viewModel.saveUserName(userNameText) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Save Name")
+                    }
+                }
+            }
+
             Text("AI Configuration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             
             Card(

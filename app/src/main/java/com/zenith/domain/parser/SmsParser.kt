@@ -139,10 +139,17 @@ object SmsParser {
         val upperSender = (senderAddress ?: "").uppercase()
 
         return when {
-            // M-Pesa patterns or MPESA sender
-            upperSender.contains("MPESA") || upperText.contains("M-PESA") || upperText.contains("MPESA") ||
-                    rxMpesaStart.containsMatchIn(text.trim()) -> {
+            // M-Pesa: sender is MPESA, starts with M-Pesa ref code, or is an M-Pesa Confirmed alert.
+            // (Avoid grabbing bank SMSes like "I&M Bank transfer to M-PESA"!)
+            upperSender.contains("MPESA") ||
+                    rxMpesaStart.containsMatchIn(text.trim()) ||
+                    ((upperText.contains("M-PESA") || upperText.contains("MPESA")) && upperText.contains("CONFIRMED")) -> {
                 parseMpesa(text, smsTimestamp)
+            }
+            // I&M Bank Kenya (I&M, I & M, IMBANK, OTG)
+            upperSender.contains("I&M") || upperSender.contains("I & M") || upperSender.contains("IMBANK") ||
+                    upperText.contains("I&M") || upperText.contains("I & M") || upperText.contains("I AND M") || upperText.contains("IMBANK") -> {
+                parseImBank(text, smsTimestamp)
             }
             // Equity Bank
             upperSender.contains("EQUITY") || upperSender.contains("EQUITEL") || upperText.contains("EQUITY") || upperText.contains("EQUITEL") -> {
@@ -167,6 +174,10 @@ object SmsParser {
             // Stanbic
             upperSender.contains("STANBIC") || upperText.contains("STANBIC") -> {
                 parseStanbic(text, smsTimestamp)
+            }
+            // Airtel Money
+            upperSender.contains("AIRTEL") || upperText.contains("AIRTEL MONEY") -> {
+                parseAirtelMoney(text, smsTimestamp)
             }
             // Generic Bank / Financial SMS pattern fallback
             upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFERRED") -> {
@@ -585,6 +596,119 @@ object SmsParser {
             )
         }
         return null
+    }
+
+    private fun parseImBank(text: String, smsTimestamp: Long? = null): Transaction? {
+        // Ignore OTPs or promotional SMSes with no transaction amount
+        if (text.contains("OTP", ignoreCase = true) || text.contains("one-time password", ignoreCase = true)) {
+            return null
+        }
+
+        val amountMatch = Regex(
+            "(?:debited\\s+(?:with|by)?|credited\\s+(?:with|by)?|debit\\s+of|credit\\s+of|transferred|sent|paid|withdrawn|used\\s+for|purchase\\s+of|amount\\s+of)\\s*(?:KES|Ksh|USD|EUR)?\\s*([\\d,]+\\.?\\d*)",
+            RegexOption.IGNORE_CASE
+        ).find(text)
+            ?: Regex("(?:KES|Ksh|USD|EUR)\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+            ?: return null
+
+        val amount = parseAmount(amountMatch.groupValues[1])
+        if (amount <= 0.0) return null
+
+        val lower = text.lowercase()
+        val isCredit = lower.contains("credited") || lower.contains("credit of") ||
+                lower.contains("received") || lower.contains("deposited") || lower.contains("reversal")
+        val isDebit = lower.contains("debited") || lower.contains("debit of") ||
+                lower.contains("withdrawn") || lower.contains("transferred") ||
+                lower.contains("paid") || lower.contains("sent") ||
+                lower.contains("purchase") || lower.contains("used for") || lower.contains("spent")
+
+        if (!isDebit && !isCredit) return null
+
+        val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
+        val balanceMatch = Regex("(?:available\\s+bal(?:ance)?|new\\s+bal(?:ance)?|bal(?:ance)?)\\s*(?:is|:)?\\s*(?:KES|Ksh|USD|EUR)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val refMatch = Regex("(?:Ref(?:erence)?|Txn\\s*Id|Tran\\s*Id):?\\s*([A-Z0-9-]+)", RegexOption.IGNORE_CASE).find(text)
+
+        val balance = balanceMatch?.groupValues?.get(1)?.let { parseAmount(it) }
+        val reference = refMatch?.groupValues?.get(1)
+        val date = extractGenericDate(text, smsTimestamp)
+        val fee = extractFee(text)
+
+        val partyRegex = if (type == TransactionType.DEBIT) {
+            Regex("(?:to|at|merchant|beneficiary)[:\\s]+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\s+bal|\\s+avail|\\.|,|$)", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("(?:from|by)[:\\s]+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\s+bal|\\s+avail|\\.|,|$)", RegexOption.IGNORE_CASE)
+        }
+        val rawParty = partyRegex.find(text)?.groupValues?.get(1)?.let { cleanPartyName(it) }
+            ?.takeIf { it.length in 2..45 && !it.equals("your", ignoreCase = true) && !it.equals("account", ignoreCase = true) }
+
+        val description = when {
+            rawParty != null && type == TransactionType.DEBIT -> "I&M Bank: $rawParty"
+            rawParty != null && type == TransactionType.CREDIT -> "I&M Bank: Received from $rawParty"
+            type == TransactionType.DEBIT -> "I&M Bank: Debit"
+            else -> "I&M Bank: Credit"
+        }
+
+        return Transaction(
+            id = generateId(reference, text, smsTimestamp),
+            date = date,
+            amount = amount,
+            type = type,
+            description = description,
+            category = FinanceCategories.categorize(description, type),
+            source = TransactionSource.IM_BANK,
+            rawText = text,
+            balance = balance,
+            reference = reference,
+            fee = fee,
+            partyName = rawParty
+        )
+    }
+
+    private fun parseAirtelMoney(text: String, smsTimestamp: Long? = null): Transaction? {
+        val amountMatch = Regex("(?:KES|Ksh)\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+            ?: return null
+        val amount = parseAmount(amountMatch.groupValues[1])
+        if (amount <= 0.0) return null
+
+        val lower = text.lowercase()
+        val isCredit = lower.contains("received") || lower.contains("credited") || lower.contains("deposited")
+        val isDebit = lower.contains("sent") || lower.contains("paid") || lower.contains("withdrawn") || lower.contains("debited") || lower.contains("bought")
+        if (!isDebit && !isCredit) return null
+
+        val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
+        val balanceMatch = Regex("bal(?:ance)?\\s*(?:is|:)?\\s*(?:KES|Ksh)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val refMatch = Regex("(?:Ref|Txn\\s*ID|TID)[:.\\s]+([A-Z0-9]+)", RegexOption.IGNORE_CASE).find(text)
+        val balance = balanceMatch?.groupValues?.get(1)?.let { parseAmount(it) }
+        val reference = refMatch?.groupValues?.get(1)
+        val fee = extractFee(text)
+
+        val partyRegex = if (type == TransactionType.DEBIT) {
+            Regex("(?:to|at)\\s+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\.|,|$)", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("(?:from)\\s+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\.|,|$)", RegexOption.IGNORE_CASE)
+        }
+        val rawParty = partyRegex.find(text)?.groupValues?.get(1)?.let { cleanPartyName(it) }?.takeIf { it.length in 2..45 }
+        val description = when {
+            rawParty != null && type == TransactionType.DEBIT -> "Airtel Money: $rawParty"
+            rawParty != null -> "Airtel Money: Received from $rawParty"
+            type == TransactionType.DEBIT -> "Airtel Money: Debit"
+            else -> "Airtel Money: Credit"
+        }
+
+        return Transaction(
+            id = generateId(reference, text, smsTimestamp),
+            date = extractGenericDate(text, smsTimestamp),
+            amount = amount,
+            type = type,
+            description = description,
+            category = FinanceCategories.categorize(description, type),
+            source = TransactionSource.AIRTEL_MONEY,
+            rawText = text,
+            balance = balance,
+            reference = reference,
+            fee = fee,
+            partyName = rawParty
+        )
     }
 
     private fun parseGenericFinancialSms(text: String, sender: String?, smsTimestamp: Long? = null): Transaction? {

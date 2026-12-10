@@ -4,6 +4,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -60,6 +61,82 @@ fun AnalyticsScreen(viewModel: MainViewModel) {
     val totalIncome = transactions.filter { it.type == "CREDIT" }.sumOf { it.amount }
     val netFlow = totalIncome - totalExpense
     val savingsRate = if (totalIncome > 0) ((netFlow / totalIncome) * 100).toInt() else 0
+
+    // Interactive deep-dive sheet state
+    var drillDownTitle by remember { mutableStateOf<String?>(null) }
+    var drillDownTxs by remember { mutableStateOf<List<TransactionEntity>>(emptyList()) }
+
+    if (drillDownTitle != null) {
+        ModalBottomSheet(onDismissRequest = { drillDownTitle = null }) {
+            val totalSlice = drillDownTxs.sumOf { it.amount }
+            val totalFees = drillDownTxs.sumOf { it.fee }
+            val sdf = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp)
+            ) {
+                Text(
+                    drillDownTitle ?: "",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${drillDownTxs.size} transactions • Total: ${totalSlice.masked(isPrivacyMode)}" +
+                        if (totalFees > 0) " • Fees: ${totalFees.masked(isPrivacyMode)}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(drillDownTxs, key = { it.id }) { tx ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    tx.description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "${sdf.format(Date(tx.date))} • ${tx.source}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.Gray
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                tx.amount.masked(isPrivacyMode),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (tx.type == "CREDIT") Color(0xFF10B981) else Color(0xFFEF4444)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -127,14 +204,37 @@ fun AnalyticsScreen(viewModel: MainViewModel) {
 
             // ── Spending Donut + Legend ─────────────────────────────────────────
             if (categorySpending.isNotEmpty()) {
-                item { SpendingBreakdownCard(categorySpending, totalExpense, isPrivacyMode) }
+                item {
+                    SpendingBreakdownCard(
+                        categorySpending = categorySpending,
+                        totalExpense = totalExpense,
+                        isPrivacyMode = isPrivacyMode,
+                        onCategoryClick = { catName ->
+                            drillDownTitle = catName.replace("_", " ")
+                            drillDownTxs = transactions
+                                .filter { it.type == "DEBIT" && it.category == catName }
+                                .sortedByDescending { it.date }
+                        }
+                    )
+                }
             }
 
-            // ── 30-Day Trend Line ───────────────────────────────────────────────
-            item { TrendLineCard(transactions, isPrivacyMode) }
+            // ── Dynamic Spending Trend Line ─────────────────────────────────────
+            item { TrendLineCard(transactions, timeHorizonDays, isPrivacyMode) }
 
             // ── Top Merchants ────────────────────────────────────────────────────
-            item { TopMerchantsCard(transactions, isPrivacyMode) }
+            item {
+                TopMerchantsCard(
+                    transactions = transactions,
+                    isPrivacyMode = isPrivacyMode,
+                    onMerchantClick = { merchant ->
+                        drillDownTitle = merchant
+                        drillDownTxs = transactions
+                            .filter { it.type == "DEBIT" && it.description == merchant }
+                            .sortedByDescending { it.date }
+                    }
+                )
+            }
 
             // ── Weekday vs Weekend ───────────────────────────────────────────────
             item { WeekdayWeekendCard(transactions, isPrivacyMode) }
@@ -451,7 +551,8 @@ private val PALETTE = listOf(
 fun SpendingBreakdownCard(
     categorySpending: List<Pair<String, Double>>,
     totalExpense: Double,
-    isPrivacyMode: Boolean = false
+    isPrivacyMode: Boolean = false,
+    onCategoryClick: (String) -> Unit = {}
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -459,7 +560,14 @@ fun SpendingBreakdownCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("Category Breakdown", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Category Breakdown", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Tap to inspect", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
             Spacer(Modifier.height(16.dp))
 
             // Donut Chart
@@ -500,23 +608,29 @@ fun SpendingBreakdownCard(
 
             Spacer(Modifier.height(20.dp))
 
-            // Legend rows
+            // Legend rows (tappable for deep-dive)
             categorySpending.forEachIndexed { idx, (catName, amount) ->
                 val pct = if (totalExpense > 0) ((amount / totalExpense) * 100).toInt() else 0
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onCategoryClick(catName) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(CircleShape).background(PALETTE[idx % PALETTE.size]))
                         Spacer(Modifier.width(10.dp))
-                        Text(catName, style = MaterialTheme.typography.bodyMedium)
+                        Text(catName.replace("_", " "), style = MaterialTheme.typography.bodyMedium)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(amount.masked(isPrivacyMode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(8.dp))
                         Text("$pct%", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Spacer(Modifier.width(2.dp))
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Gray)
                     }
                 }
             }
@@ -524,23 +638,65 @@ fun SpendingBreakdownCard(
     }
 }
 
-// ── 30-Day Trend Line ────────────────────────────────────────────────────────
+// ── Dynamic Spending Trend Line ──────────────────────────────────────────────
+
+private data class TrendWindow(
+    val startMs: Long,
+    val buckets: Int,
+    val title: String,
+    val leftLabel: String
+)
 
 @Composable
-fun TrendLineCard(transactions: List<TransactionEntity>, isPrivacyMode: Boolean = false) {
-    val dailySpend = remember(transactions) {
-        val now = System.currentTimeMillis()
-        val dayMillis = 24 * 60 * 60 * 1000L
-        (0..29).map { d ->
-            val dayStart = now - (29 - d) * dayMillis
-            val dayEnd = dayStart + dayMillis
-            val spent = transactions
-                .filter { it.type == "DEBIT" && it.date in dayStart until dayEnd }
-                .sumOf { it.amount }
-            spent.toFloat()
+fun TrendLineCard(
+    transactions: List<TransactionEntity>,
+    timeHorizonDays: Int? = null,
+    isPrivacyMode: Boolean = false
+) {
+    val now = System.currentTimeMillis()
+    val dayMillis = 24L * 60 * 60 * 1000L
+
+    val window = remember(transactions, timeHorizonDays) {
+        val sdf = SimpleDateFormat("dd MMM yy", Locale.getDefault())
+        when {
+            timeHorizonDays != null && timeHorizonDays <= 7 -> {
+                val start = now - 7L * dayMillis
+                TrendWindow(start, 7, "7-Day Spending Trend", "7 days ago")
+            }
+            timeHorizonDays != null && timeHorizonDays <= 30 -> {
+                val start = now - 30L * dayMillis
+                TrendWindow(start, 30, "30-Day Spending Trend", "30 days ago")
+            }
+            timeHorizonDays != null -> {
+                val start = now - timeHorizonDays.toLong() * dayMillis
+                TrendWindow(start, 24, "$timeHorizonDays-Day Spending Trend", sdf.format(Date(start)))
+            }
+            else -> {
+                val earliest = transactions.minOfOrNull { it.date } ?: (now - 30L * dayMillis)
+                val safeStart = earliest.coerceAtMost(now - 7L * dayMillis)
+                TrendWindow(safeStart, 24, "All-Time Spending Trend", sdf.format(Date(safeStart)))
+            }
         }
     }
-    val maxSpend = (dailySpend.maxOrNull() ?: 1f).coerceAtLeast(1f)
+
+    val startMs = window.startMs
+    val buckets = window.buckets
+    val title = window.title
+    val leftLabel = window.leftLabel
+
+    val bucketSpend = remember(transactions, startMs, buckets) {
+        val span = (now - startMs).coerceAtLeast(dayMillis)
+        val bucketSize = span / buckets
+        val totals = FloatArray(buckets)
+        for (tx in transactions) {
+            if (tx.type == "DEBIT" && tx.date in startMs..now) {
+                val idx = (((tx.date - startMs) / bucketSize).toInt()).coerceIn(0, buckets - 1)
+                totals[idx] += tx.amount.toFloat()
+            }
+        }
+        totals.toList()
+    }
+    val maxSpend = (bucketSpend.maxOrNull() ?: 1f).coerceAtLeast(1f)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -548,21 +704,21 @@ fun TrendLineCard(transactions: List<TransactionEntity>, isPrivacyMode: Boolean 
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("30-Day Spending Trend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                if (isPrivacyMode) "Peak: ••••" else "Peak: Ksh ${String.format("%,.0f", maxSpend)}",
+                if (isPrivacyMode) "Peak bucket: ••••" else "Peak: Ksh ${String.format("%,.0f", maxSpend)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.Gray
             )
             Spacer(Modifier.height(16.dp))
 
             Canvas(modifier = Modifier.fillMaxWidth().height(100.dp)) {
-                val stepX = size.width / (dailySpend.size - 1)
+                val stepX = if (bucketSpend.size > 1) size.width / (bucketSpend.size - 1) else size.width
                 val path = Path()
                 val fillPath = Path()
 
-                dailySpend.forEachIndexed { i, v ->
+                bucketSpend.forEachIndexed { i, v ->
                     val x = i * stepX
                     val y = size.height - (v / maxSpend) * size.height
                     if (i == 0) {
@@ -592,7 +748,7 @@ fun TrendLineCard(transactions: List<TransactionEntity>, isPrivacyMode: Boolean 
 
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("30 days ago", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text(leftLabel, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                 Text("Today", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
             }
         }
@@ -602,7 +758,11 @@ fun TrendLineCard(transactions: List<TransactionEntity>, isPrivacyMode: Boolean 
 // ── Top Merchants ────────────────────────────────────────────────────────────
 
 @Composable
-fun TopMerchantsCard(transactions: List<TransactionEntity>, isPrivacyMode: Boolean = false) {
+fun TopMerchantsCard(
+    transactions: List<TransactionEntity>,
+    isPrivacyMode: Boolean = false,
+    onMerchantClick: (String) -> Unit = {}
+) {
     val topMerchants = remember(transactions) {
         transactions
             .filter { it.type == "DEBIT" }
@@ -622,22 +782,39 @@ fun TopMerchantsCard(transactions: List<TransactionEntity>, isPrivacyMode: Boole
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("Top Outlets & Recipients", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Top Outlets & Recipients", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Tap to inspect", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
             Spacer(Modifier.height(14.dp))
 
             topMerchants.forEach { (merchant, amount) ->
                 val ratio = (amount / maxAmount).toFloat()
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onMerchantClick(merchant) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             merchant.take(28),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
-                        Text(amount.masked(isPrivacyMode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(amount.masked(isPrivacyMode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Gray)
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Box(

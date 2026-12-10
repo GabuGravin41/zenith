@@ -42,6 +42,7 @@ fun HomeScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val sourceBalances by viewModel.sourceBalances.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
     val isScanning by viewModel.isScanning.collectAsState()
+    val userName by viewModel.userName.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
 
     // Timeline filter
@@ -85,7 +86,7 @@ fun HomeScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
                 Text(
-                    "Dalton",
+                    userName.ifBlank { "Zenith" },
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.ExtraBold
                 )
