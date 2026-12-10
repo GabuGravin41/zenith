@@ -1,0 +1,66 @@
+package com.zenith.domain.parser
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Calendar
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
+class SmsParserTest {
+
+    @Test
+    fun parsesRealMpesaDatesAccurately() {
+        val samples = listOf(
+            "UIJHU6QWJY Confirmed. Ksh40.00 sent to CHRISPINE  OKOTH on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10. Transaction cost, Ksh0.00." to Triple(2026, Calendar.SEPTEMBER, 19),
+            "TIA7BVKNMP Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.SEPTEMBER, 10),
+            "TG863HQ0W8 Confirmed. Ksh20.00 paid to Kelvin Nambikhwa Jomo. on 8/7/25 at 10:58 AM.New M-PESA balance is Ksh4,814.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JULY, 8),
+            "UD8HUBRV51 Confirmed. Ksh23.00 paid to TINGG. on 8/4/26 at 7:46 AM.New M-PESA balance is Ksh572.00. Transaction cost, Ksh0.00." to Triple(2026, Calendar.APRIL, 8),
+            "TFH1BIGQ8H Confirmed. Ksh20.00 sent to SAFARICOM DATA BUNDLES for account SAFARICOM DATA BUNDLES on 17/6/25 at 10:25 PM. New M-PESA balance is Ksh6,688.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JUNE, 17)
+        )
+
+        for ((sms, expected) in samples) {
+            val tx = SmsParser.parseSingleSms(sms, "MPESA", null)
+            assertNotNull("Should parse: $sms", tx)
+            val cal = Calendar.getInstance().apply { time = tx!!.date }
+            assertEquals("Year mismatch for $sms", expected.first, cal.get(Calendar.YEAR))
+            assertEquals("Month mismatch for $sms", expected.second, cal.get(Calendar.MONTH))
+            assertEquals("Day mismatch for $sms", expected.third, cal.get(Calendar.DAY_OF_MONTH))
+        }
+    }
+
+    @Test
+    fun concurrentParsingNeverCorruptsDates() {
+        val sms1 = "UIJHU6QWJY Confirmed. Ksh40.00 sent to CHRISPINE  OKOTH on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10."
+        val sms2 = "TIA7BVKNMP Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00."
+
+        val pool = Executors.newFixedThreadPool(8)
+        val tasks = (1..400).map { i ->
+            Callable {
+                val sms = if (i % 2 == 0) sms1 else sms2
+                val expectedYear = if (i % 2 == 0) 2026 else 2025
+                val tx = SmsParser.parseSingleSms(sms, "MPESA", null)!!
+                val cal = Calendar.getInstance().apply { time = tx.date }
+                assertEquals("Thread corruption detected! Got year ${cal.get(Calendar.YEAR)}", expectedYear, cal.get(Calendar.YEAR))
+            }
+        }
+        val futures = pool.invokeAll(tasks)
+        futures.forEach { it.get() }
+        pool.shutdown()
+    }
+
+    @Test
+    fun deterministicIdWithoutReference() {
+        val sms = "Dear Customer, your Stanbic account was debited with KES 500.00 on 2026-05-10."
+        val tx1 = SmsParser.parseSingleSms(sms, "STANBIC", 1778371200000L)!!
+        val tx2 = SmsParser.parseSingleSms(sms, "STANBIC", 1778371200000L)!!
+        assertEquals("IDs must be deterministic across rescans", tx1.id, tx2.id)
+    }
+
+    @Test
+    fun cleansPartyNamesOfPhonesAndExtraSpaces() {
+        val sms = "UK9MU1WW5V Confirmed.You have received Ksh55.00 from Anis  Ali 0705***296 on 9/11/26 at 3:56 PM New M-PESA balance is Ksh1,113.77."
+        val tx = SmsParser.parseSingleSms(sms, "MPESA", null)!!
+        assertEquals("Anis Ali", tx.partyName)
+        assertEquals(1113.77, tx.balance!!, 0.01)
+    }
+}

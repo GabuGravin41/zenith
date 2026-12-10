@@ -1,48 +1,136 @@
 package com.zenith.domain.parser
 
 import com.zenith.domain.model.*
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.*
-import java.util.regex.Pattern
+import kotlin.math.abs
 
 object SmsParser {
-    private val dateFormatter = SimpleDateFormat("dd/MM/yy hh:mm a", Locale.US)
-    private val altDateFormatter = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.US)
-    private val standardDateFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-    private val isoDateShortFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-    private val monthNameFormatter = SimpleDateFormat("dd MMM yyyy", Locale.US)
-    private val monthNameWithTime = SimpleDateFormat("dd MMM yyyy hh:mm a", Locale.US)
 
-    private fun generateId(reference: String?): String {
-        if (!reference.isNullOrBlank()) return reference
-        return "${System.currentTimeMillis()}-${(1000..9999).random()}"
+    // Thread-safe, strict (non-lenient) date formatters using ThreadLocal.
+    // Sharing a single SimpleDateFormat across concurrent WorkManager threads corrupts
+    // its internal Calendar and produces bogus future dates (e.g. year 2032).
+    private fun threadLocalFmt(pattern: String): ThreadLocal<SimpleDateFormat> =
+        object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat =
+                SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+        }
+
+    private val fmtDdMmYyyyAmPm = threadLocalFmt("dd/MM/yyyy hh:mm a")
+    private val fmtDdMmYyAmPm   = threadLocalFmt("dd/MM/yy hh:mm a")
+    private val fmtDdMmYyyy24   = threadLocalFmt("dd/MM/yyyy HH:mm")
+    private val fmtDdMmYy24     = threadLocalFmt("dd/MM/yy HH:mm")
+    private val fmtDdMmYyyy     = threadLocalFmt("dd/MM/yyyy")
+    private val fmtDdMmYy       = threadLocalFmt("dd/MM/yy")
+    private val fmtIsoFull      = threadLocalFmt("yyyy-MM-dd HH:mm:ss")
+    private val fmtIsoMin       = threadLocalFmt("yyyy-MM-dd HH:mm")
+    private val fmtIsoDate      = threadLocalFmt("yyyy-MM-dd")
+    private val fmtMonthTime    = threadLocalFmt("dd MMM yyyy hh:mm a")
+    private val fmtMonthDate    = threadLocalFmt("dd MMM yyyy")
+
+    // Pre-compiled regexes for fast scanning of thousands of SMS messages
+    private val rxMpesaStart     = Regex("^([A-Z0-9]{10,12})\\s+Confirmed", RegexOption.IGNORE_CASE)
+    private val rxMpesaRef       = Regex("Ref:\\s*([A-Z0-9]{10,12})", RegexOption.IGNORE_CASE)
+    private val rxMpesaDate      = Regex("on\\s+(\\d{1,2}/\\d{1,2}/\\d{2,4})\\s+at\\s+(\\d{1,2}:\\d{2}\\s*[AP]M)", RegexOption.IGNORE_CASE)
+    private val rxMpesaNewBal    = Regex("New\\s+M-?PESA\\s+balance\\s+is\\s*(?:Ksh|KES)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE)
+    private val rxGenericBal     = Regex("balance[^\\d]*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE)
+    private val rxFeeCost        = Regex("Transaction\\s+cost,?\\s*(?:Ksh|KES)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE)
+    private val rxFeeAlt         = Regex("(?:Fee|Charge):?\\s*(?:Ksh|KES)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE)
+    private val rxMpesaReceived  = Regex("received\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+from\\s+(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE)
+    private val rxMpesaSentAcct  = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+sent\\s+to\\s+(.+?)\\s+for\\s+account", RegexOption.IGNORE_CASE)
+    private val rxMpesaSent      = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+sent\\s+to\\s+(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE)
+    private val rxMpesaPaid      = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+paid\\s+to\\s+(.+?)\\.", RegexOption.IGNORE_CASE)
+    private val rxMpesaWithdraw  = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+withdrawn\\s+from\\s+(?:agent\\s+)?(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE)
+    private val rxMpesaAirtime   = Regex("bought\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+of\\s+airtime", RegexOption.IGNORE_CASE)
+    private val rxTrailingPhone  = Regex("\\s+(?:\\+?254|0)?[0-9*]{7,13}$")
+    private val rxMultiSpace     = Regex("\\s+")
+
+    private val rxDmDate         = Regex("(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[AP]M|\\d{1,2}:\\d{2})?", RegexOption.IGNORE_CASE)
+    private val rxIsoDate        = Regex("(\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})(?:\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}(?::\\d{2})?))?", RegexOption.IGNORE_CASE)
+    private val rxWordMonthDate  = Regex("(\\d{1,2})[- ]([A-Za-z]{3,9})[- ](\\d{2,4})\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}\\s*[AP]M)?", RegexOption.IGNORE_CASE)
+
+    private const val MIN_VALID_EPOCH_MS = 1420070400000L // 2015-01-01 00:00:00 UTC
+
+    /**
+     * Generates a deterministic transaction ID so re-scanning the same SMS never inserts duplicates.
+     */
+    private fun generateId(reference: String?, rawText: String, smsTimestamp: Long?): String {
+        if (!reference.isNullOrBlank()) return reference.trim().uppercase()
+        val key = "${smsTimestamp ?: 0L}|${rawText.trim()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(10).joinToString("") { "%02x".format(it) }
+        return "SMS-$hex"
     }
 
     private fun parseAmount(raw: String): Double {
         return raw.replace(",", "").toDoubleOrNull() ?: 0.0
     }
 
-    private fun parseDate(dateStr: String, timeStr: String, fallbackTimestamp: Long? = null): Date {
-        val cleanTime = timeStr.trim().replace("\\s+".toRegex(), " ")
-        return try {
-            val parsed = dateFormatter.parse("$dateStr $cleanTime")
-                ?: altDateFormatter.parse("$dateStr $cleanTime")
-            if (parsed != null) {
-                val cal = Calendar.getInstance().apply { time = parsed }
-                val year = cal.get(Calendar.YEAR)
-                if (year in 2015..2035) parsed
-                else fallbackTimestamp?.let { Date(it) } ?: parsed
-            } else {
-                fallbackTimestamp?.let { Date(it) } ?: Date()
+    private fun cleanPartyName(raw: String): String {
+        return raw
+            .replace(rxTrailingPhone, "")
+            .replace(rxMultiSpace, " ")
+            .trim()
+            .ifBlank { raw.replace(rxMultiSpace, " ").trim() }
+    }
+
+    /**
+     * Validates a parsed date against reality (never in the future, never pre-2015).
+     * When the carrier SMS arrival timestamp agrees within 15 minutes, prefer the carrier
+     * timestamp because it has exact second/millisecond precision (preserving true order
+     * when multiple transactions occur within the same minute).
+     */
+    private fun resolveValidDate(parsed: Date?, fallbackTimestamp: Long?): Date {
+        val now = System.currentTimeMillis()
+        val maxAllowed = now + 24L * 60 * 60 * 1000 // +24h tolerance for clock skew
+
+        if (parsed != null && parsed.time in MIN_VALID_EPOCH_MS..maxAllowed) {
+            if (fallbackTimestamp != null &&
+                fallbackTimestamp in MIN_VALID_EPOCH_MS..maxAllowed &&
+                abs(parsed.time - fallbackTimestamp) <= 15L * 60 * 1000
+            ) {
+                return Date(fallbackTimestamp)
+            }
+            return parsed
+        }
+        if (fallbackTimestamp != null && fallbackTimestamp in MIN_VALID_EPOCH_MS..maxAllowed) {
+            return Date(fallbackTimestamp)
+        }
+        return Date()
+    }
+
+    private fun parseSlashDate(dateStr: String, timeStr: String?, fallbackTimestamp: Long?): Date {
+        val cleanDate = dateStr.trim().replace("-", "/")
+        val cleanTime = timeStr?.trim()?.replace(rxMultiSpace, " ")?.uppercase() ?: ""
+        val yearPart = cleanDate.substringAfterLast("/", "")
+        val isFourDigitYear = yearPart.length == 4
+
+        val parsed: Date? = try {
+            when {
+                cleanTime.endsWith("AM") || cleanTime.endsWith("PM") -> {
+                    val fmt = if (isFourDigitYear) fmtDdMmYyyyAmPm.get() else fmtDdMmYyAmPm.get()
+                    fmt?.parse("$cleanDate $cleanTime")
+                }
+                cleanTime.contains(":") -> {
+                    val hhmm = cleanTime.split(":").take(2).joinToString(":")
+                    val fmt = if (isFourDigitYear) fmtDdMmYyyy24.get() else fmtDdMmYy24.get()
+                    fmt?.parse("$cleanDate $hhmm")
+                }
+                else -> {
+                    val fmt = if (isFourDigitYear) fmtDdMmYyyy.get() else fmtDdMmYy.get()
+                    fmt?.parse(cleanDate)
+                }
             }
         } catch (e: Exception) {
-            fallbackTimestamp?.let { Date(it) } ?: Date()
+            null
         }
+
+        return resolveValidDate(parsed, fallbackTimestamp)
     }
 
     private fun extractFee(text: String): Double {
-        val feeMatch = Regex("Transaction\\s+cost,?\\s*(?:Ksh|KES)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("(?:Fee|Charge):?\\s*(?:Ksh|KES)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val feeMatch = rxFeeCost.find(text) ?: rxFeeAlt.find(text)
         return feeMatch?.groupValues?.get(1)?.let { parseAmount(it) } ?: 0.0
     }
 
@@ -53,7 +141,7 @@ object SmsParser {
         return when {
             // M-Pesa patterns or MPESA sender
             upperSender.contains("MPESA") || upperText.contains("M-PESA") || upperText.contains("MPESA") ||
-                    Pattern.compile("^[A-Z0-9]{10}\\s+CONFIRMED", Pattern.CASE_INSENSITIVE).matcher(text.trim()).find() -> {
+                    rxMpesaStart.containsMatchIn(text.trim()) -> {
                 parseMpesa(text, smsTimestamp)
             }
             // Equity Bank
@@ -89,31 +177,28 @@ object SmsParser {
     }
 
     private fun parseMpesa(text: String, smsTimestamp: Long? = null): Transaction? {
-        val confirmRef = Regex("^([A-Z0-9]{10,12})\\s+Confirmed", RegexOption.IGNORE_CASE)
-            .find(text.trim())?.groupValues?.get(1)
-            ?: Regex("Ref:\\s*([A-Z0-9]{10,12})", RegexOption.IGNORE_CASE)
-                .find(text)?.groupValues?.get(1)
+        val confirmRef = rxMpesaStart.find(text.trim())?.groupValues?.get(1)
+            ?: rxMpesaRef.find(text)?.groupValues?.get(1)
 
-        val dateMatch = Regex("on\\s+(\\d{1,2}/\\d{1,2}/\\d{2,4})\\s+at\\s+(\\d{1,2}:\\d{2}\\s*[AP]M)", RegexOption.IGNORE_CASE)
-            .find(text)
+        val dateMatch = rxMpesaDate.find(text)
         val date = if (dateMatch != null) {
-            parseDate(dateMatch.groupValues[1], dateMatch.groupValues[2], smsTimestamp)
+            parseSlashDate(dateMatch.groupValues[1], dateMatch.groupValues[2], smsTimestamp)
         } else {
-            smsTimestamp?.let { Date(it) } ?: Date()
+            resolveValidDate(null, smsTimestamp)
         }
 
-        val balanceMatch = Regex("balance[^\\d]*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val balanceMatch = rxMpesaNewBal.find(text) ?: rxGenericBal.find(text)
         val balance = balanceMatch?.groupValues?.get(1)?.let { parseAmount(it) }
         val fee = extractFee(text)
 
         // 1. Received
-        val receivedMatch = Regex("received\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+from\\s+(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE).find(text)
+        val receivedMatch = rxMpesaReceived.find(text)
         if (receivedMatch != null) {
             val amount = parseAmount(receivedMatch.groupValues[1])
-            val rawParty = receivedMatch.groupValues[2].trim()
+            val rawParty = cleanPartyName(receivedMatch.groupValues[2])
             val description = "Received from $rawParty"
             return Transaction(
-                id = generateId(confirmRef),
+                id = generateId(confirmRef, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.CREDIT,
@@ -129,16 +214,14 @@ object SmsParser {
         }
 
         // 2. Sent
-        val sentMatch = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+sent\\s+to\\s+(.+?)\\s+for\\s+account", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+sent\\s+to\\s+(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE).find(text)
-
+        val sentMatch = rxMpesaSentAcct.find(text) ?: rxMpesaSent.find(text)
         if (sentMatch != null) {
             val amount = parseAmount(sentMatch.groupValues[1])
-            val rawParty = sentMatch.groupValues[2].trim()
+            val rawParty = cleanPartyName(sentMatch.groupValues[2])
             val description = "Sent to $rawParty"
             val initialCategory = FinanceCategories.categorize(description, TransactionType.DEBIT)
             return Transaction(
-                id = generateId(confirmRef),
+                id = generateId(confirmRef, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -154,13 +237,13 @@ object SmsParser {
         }
 
         // 3. Paid (Till/Paybill)
-        val paidMatch = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+paid\\s+to\\s+(.+?)\\.", RegexOption.IGNORE_CASE).find(text)
+        val paidMatch = rxMpesaPaid.find(text)
         if (paidMatch != null) {
             val amount = parseAmount(paidMatch.groupValues[1])
-            val rawParty = paidMatch.groupValues[2].trim()
+            val rawParty = cleanPartyName(paidMatch.groupValues[2])
             val description = "Paid to $rawParty"
             return Transaction(
-                id = generateId(confirmRef),
+                id = generateId(confirmRef, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -176,13 +259,13 @@ object SmsParser {
         }
 
         // 4. Withdrawal
-        val withdrawalMatch = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+withdrawn\\s+from\\s+(?:agent\\s+)?(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE).find(text)
+        val withdrawalMatch = rxMpesaWithdraw.find(text)
         if (withdrawalMatch != null) {
             val amount = parseAmount(withdrawalMatch.groupValues[1])
-            val rawParty = withdrawalMatch.groupValues[2].trim()
+            val rawParty = cleanPartyName(withdrawalMatch.groupValues[2])
             val description = "Withdrawal from $rawParty"
             return Transaction(
-                id = generateId(confirmRef),
+                id = generateId(confirmRef, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -198,12 +281,12 @@ object SmsParser {
         }
 
         // 5. Airtime
-        val airtimeMatch = Regex("bought\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+of\\s+airtime", RegexOption.IGNORE_CASE).find(text)
+        val airtimeMatch = rxMpesaAirtime.find(text)
         if (airtimeMatch != null) {
             val amount = parseAmount(airtimeMatch.groupValues[1])
             val description = "Bought Airtime"
             return Transaction(
-                id = generateId(confirmRef),
+                id = generateId(confirmRef, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -237,10 +320,10 @@ object SmsParser {
         if (debitMatch != null) {
             val amount = parseAmount(debitMatch.groupValues[1])
             val recipientMatch = Regex("(?:to|at)\\s+([A-Za-z0-9\\s,.-]+?)(?:\\s+on|\\.|\\s+Bal)", RegexOption.IGNORE_CASE).find(text)
-            val recipient = recipientMatch?.groupValues?.get(1)?.trim() ?: "Equity Payment"
+            val recipient = cleanPartyName(recipientMatch?.groupValues?.get(1) ?: "Equity Payment")
             val description = "Equity: $recipient"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -258,10 +341,10 @@ object SmsParser {
         if (creditMatch != null) {
             val amount = parseAmount(creditMatch.groupValues[1])
             val senderMatch = Regex("(?:from|by)\\s+([A-Za-z0-9\\s,.-]+?)(?:\\s+on|\\.|\\s+Bal)", RegexOption.IGNORE_CASE).find(text)
-            val sender = senderMatch?.groupValues?.get(1)?.trim() ?: "Deposit"
+            val sender = cleanPartyName(senderMatch?.groupValues?.get(1) ?: "Deposit")
             val description = "Equity: Received from $sender"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.CREDIT,
@@ -295,10 +378,10 @@ object SmsParser {
         if (debitMatch != null) {
             val amount = parseAmount(debitMatch.groupValues[1])
             val partyMatch = Regex("(?:to|at)\\s+([A-Za-z0-9\\s,.-]+?)(?:\\s+on|\\.|\\s+Bal)", RegexOption.IGNORE_CASE).find(text)
-            val party = partyMatch?.groupValues?.get(1)?.trim() ?: "KCB Outgoing"
+            val party = cleanPartyName(partyMatch?.groupValues?.get(1) ?: "KCB Outgoing")
             val description = "KCB: $party"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -316,10 +399,10 @@ object SmsParser {
         if (creditMatch != null) {
             val amount = parseAmount(creditMatch.groupValues[1])
             val partyMatch = Regex("(?:from|by)\\s+([A-Za-z0-9\\s,.-]+?)(?:\\s+on|\\.|\\s+Bal)", RegexOption.IGNORE_CASE).find(text)
-            val party = partyMatch?.groupValues?.get(1)?.trim() ?: "Deposit"
+            val party = cleanPartyName(partyMatch?.groupValues?.get(1) ?: "Deposit")
             val description = "KCB: Received from $party"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.CREDIT,
@@ -352,10 +435,10 @@ object SmsParser {
         if (debitMatch != null) {
             val amount = parseAmount(debitMatch.groupValues[1])
             val partyMatch = Regex("(?:to|at)\\s+([A-Za-z0-9\\s,.-]+?)(?:\\s+on|\\.|\\s+Bal)", RegexOption.IGNORE_CASE).find(text)
-            val party = partyMatch?.groupValues?.get(1)?.trim() ?: "Co-op Payment"
+            val party = cleanPartyName(partyMatch?.groupValues?.get(1) ?: "Co-op Payment")
             val description = "Co-op: $party"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -374,7 +457,7 @@ object SmsParser {
             val amount = parseAmount(creditMatch.groupValues[1])
             val description = "Co-op: Received funds"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.CREDIT,
@@ -407,7 +490,7 @@ object SmsParser {
             val amount = parseAmount(debitMatch.groupValues[1])
             val description = "NCBA: Outgoing Transaction"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.DEBIT,
@@ -426,7 +509,7 @@ object SmsParser {
             val amount = parseAmount(creditMatch.groupValues[1])
             val description = "NCBA: Received funds"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = date,
                 amount = amount,
                 type = TransactionType.CREDIT,
@@ -459,7 +542,7 @@ object SmsParser {
             val type = if (isDebit) TransactionType.DEBIT else TransactionType.CREDIT
             val description = if (isDebit) "Absa: Debit" else "Absa: Credit"
             return Transaction(
-                id = generateId(reference),
+                id = generateId(reference, text, smsTimestamp),
                 date = extractGenericDate(text, smsTimestamp),
                 amount = amount,
                 type = type,
@@ -487,7 +570,7 @@ object SmsParser {
             val type = if (isDebit) TransactionType.DEBIT else TransactionType.CREDIT
             val description = if (isDebit) "Stanbic: Payment" else "Stanbic: Deposit"
             return Transaction(
-                id = generateId(null),
+                id = generateId(null, text, smsTimestamp),
                 date = extractGenericDate(text, smsTimestamp),
                 amount = amount,
                 type = type,
@@ -524,7 +607,7 @@ object SmsParser {
         val fee = extractFee(text)
 
         return Transaction(
-            id = generateId(null),
+            id = generateId(null, text, smsTimestamp),
             date = extractGenericDate(text, smsTimestamp),
             amount = amount,
             type = type,
@@ -540,40 +623,42 @@ object SmsParser {
     }
 
     private fun extractGenericDate(text: String, fallbackTimestamp: Long? = null): Date {
-        // 1. dd/MM/yy or dd/MM/yyyy or dd-MM-yyyy
-        val dmMatch = Regex("(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}(?::\\d{2})?\\s*[AP]M)?", RegexOption.IGNORE_CASE).find(text)
-        if (dmMatch != null) {
-            val dStr = dmMatch.groupValues[1].replace("-", "/")
-            val tStr = dmMatch.groupValues[2].ifEmpty { "12:00 PM" }
-            val parsed = try {
-                dateFormatter.parse("$dStr $tStr") ?: altDateFormatter.parse("$dStr $tStr")
-            } catch (e: Exception) { null }
-            if (parsed != null) return parsed
-        }
-
-        // 2. yyyy-MM-dd or yyyy/MM/dd (ISO)
-        val isoMatch = Regex("(\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})(?:\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}(?::\\d{2})?))?", RegexOption.IGNORE_CASE).find(text)
+        // 1. ISO: yyyy-MM-dd or yyyy/MM/dd (check BEFORE dd/MM/yyyy so 2025-07-12 isn't misread)
+        val isoMatch = rxIsoDate.find(text)
         if (isoMatch != null) {
             val dStr = isoMatch.groupValues[1].replace("/", "-")
-            val tStr = isoMatch.groupValues[2].ifEmpty { "12:00:00" }
+            val tStr = isoMatch.groupValues[2]
             val parsed = try {
-                standardDateFormatter.parse("$dStr $tStr") ?: isoDateShortFormatter.parse(dStr)
+                when {
+                    tStr.count { it == ':' } == 2 -> fmtIsoFull.get()?.parse("$dStr $tStr")
+                    tStr.contains(":") -> fmtIsoMin.get()?.parse("$dStr $tStr")
+                    else -> fmtIsoDate.get()?.parse(dStr)
+                }
             } catch (e: Exception) { null }
-            if (parsed != null) return parsed
+            if (parsed != null) return resolveValidDate(parsed, fallbackTimestamp)
+        }
+
+        // 2. dd/MM/yy or dd/MM/yyyy or dd-MM-yyyy
+        val dmMatch = rxDmDate.find(text)
+        if (dmMatch != null) {
+            return parseSlashDate(dmMatch.groupValues[1], dmMatch.groupValues[2], fallbackTimestamp)
         }
 
         // 3. 12-May-2025, 12 May 2025, 12-May-25
-        val wordMonthMatch = Regex("(\\d{1,2})[- ]([A-Za-z]{3,9})[- ](\\d{2,4})\\s*(?:at)?\\s*(\\d{1,2}:\\d{2}\\s*[AP]M)?", RegexOption.IGNORE_CASE).find(text)
+        val wordMonthMatch = rxWordMonthDate.find(text)
         if (wordMonthMatch != null) {
-            val dStr = "${wordMonthMatch.groupValues[1]} ${wordMonthMatch.groupValues[2].take(3)} ${wordMonthMatch.groupValues[3]}"
-            val tStr = wordMonthMatch.groupValues[4].ifEmpty { "12:00 PM" }
+            val yrRaw = wordMonthMatch.groupValues[3]
+            val yr = if (yrRaw.length == 2) "20$yrRaw" else yrRaw
+            val dStr = "${wordMonthMatch.groupValues[1]} ${wordMonthMatch.groupValues[2].take(3)} $yr"
+            val tStr = wordMonthMatch.groupValues[4].trim().replace(rxMultiSpace, " ").uppercase()
             val parsed = try {
-                monthNameWithTime.parse("$dStr $tStr") ?: monthNameFormatter.parse(dStr)
+                if (tStr.isNotEmpty()) fmtMonthTime.get()?.parse("$dStr $tStr")
+                else fmtMonthDate.get()?.parse(dStr)
             } catch (e: Exception) { null }
-            if (parsed != null) return parsed
+            if (parsed != null) return resolveValidDate(parsed, fallbackTimestamp)
         }
 
-        // 4. Default to SMS network arrival timestamp (carrier ground-truth)
-        return fallbackTimestamp?.let { Date(it) } ?: Date()
+        // 4. Default to carrier SMS timestamp
+        return resolveValidDate(null, fallbackTimestamp)
     }
 }

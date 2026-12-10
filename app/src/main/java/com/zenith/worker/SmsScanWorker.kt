@@ -9,13 +9,20 @@ import com.zenith.data.local.TransactionEntity
 import com.zenith.domain.model.Category
 import com.zenith.domain.parser.SmsParser
 import com.zenith.util.NotificationHelper
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class SmsScanWorker(
     context: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(context, workerParams) {
 
-    override suspend fun doWork(): Result {
+    companion object {
+        // Prevent periodic_sms_scan and manual_sms_scan from running concurrently
+        private val scanMutex = Mutex()
+    }
+
+    override suspend fun doWork(): Result = scanMutex.withLock {
         val isFullScan = inputData.getBoolean("full_scan", false)
         val maxMessages = if (isFullScan) 20000 else 200
 
@@ -90,7 +97,7 @@ class SmsScanWorker(
             }
         }
 
-        // 2. High-performance batch insert in 500-item chunks (takes ~0.2s vs minutes)
+        // 2. High-performance batch insert in 500-item chunks
         var newTransactionsCount = 0
         if (pendingEntities.isNotEmpty()) {
             pendingEntities.chunked(500).forEach { chunk ->
@@ -107,6 +114,6 @@ class SmsScanWorker(
             )
         }
 
-        return Result.success()
+        Result.success()
     }
 }

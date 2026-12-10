@@ -287,14 +287,15 @@ private fun MainSummaryCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (sourceBalances.size > 1) 240.dp else 210.dp)
+            .heightIn(min = 210.dp)
             .clickable { onNavigate(Screen.FinanceDashboard.route) },
         shape = RoundedCornerShape(32.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = 210.dp)
                 .background(
                     brush = Brush.linearGradient(
                         colors = listOf(Color(0xFF1E293B), Color(0xFF0F172A))
@@ -342,7 +343,7 @@ private fun MainSummaryCard(
                     }
                 }
                 
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(16.dp))
                 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     SummaryItem("Income", "Ksh ${if (isPrivacyMode) "***" else String.format("%,.0f", totalIn)}", Color(0xFF10B981))

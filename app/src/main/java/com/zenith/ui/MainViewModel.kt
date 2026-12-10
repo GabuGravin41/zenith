@@ -129,6 +129,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         observeTransactions()
         observeFilters()
+        autoRescanIfEmpty()
+    }
+
+    private fun autoRescanIfEmpty() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = db.transactionDao().getTransactionCount()
+            if (count == 0) {
+                val hasSmsPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                    getApplication(),
+                    android.Manifest.permission.READ_SMS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (hasSmsPerm) {
+                    manualScanSms(fullScan = true)
+                }
+            }
+        }
     }
 
     private fun observeTransactions() {
@@ -202,13 +218,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val workRequest = OneTimeWorkRequestBuilder<SmsScanWorker>()
                 .setInputData(data)
                 .build()
-            WorkManager.getInstance(getApplication()).enqueueUniqueWork(
+            val wm = WorkManager.getInstance(getApplication())
+            wm.enqueueUniqueWork(
                 "manual_sms_scan",
                 androidx.work.ExistingWorkPolicy.REPLACE,
                 workRequest
             )
-            kotlinx.coroutines.delay(2000)
-            _isScanning.value = false
+            // Observe real worker completion instead of a hardcoded 2s guess
+            try {
+                wm.getWorkInfoByIdFlow(workRequest.id)
+                    .first { info -> info == null || info.state.isFinished }
+            } catch (_: Exception) {
+                kotlinx.coroutines.delay(1500)
+            } finally {
+                _isScanning.value = false
+            }
         }
     }
 
