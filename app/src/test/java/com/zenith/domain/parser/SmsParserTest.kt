@@ -144,4 +144,32 @@ class SmsParserTest {
         assertEquals(12000.0, familyTx.amount, 0.01)
         assertEquals("JOHN DOE", familyTx.partyName)
     }
+
+    @Test
+    fun parsesImBankAlternateFormats() {
+        val posSms = "I&M Bank: Account 0123***456 has been DR KES 2,450.00 at JAVA HOUSE on 14/12/2026. Available balance KES 12,550.00. Ref: IMDR123"
+        val posTx = SmsParser.parseSingleSms(posSms, "IMBANK", null)
+        assertNotNull(posTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, posTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, posTx.type)
+        assertEquals(2450.0, posTx.amount, 0.01)
+
+        val reversalSms = "I&M Bank: A reversal of KES 850.00 has been credited to your account on 13/12/2026. Balance KES 13,400.00. Tran Id: IMCR456"
+        val reversalTx = SmsParser.parseSingleSms(reversalSms, "I&M Bank", null)
+        assertNotNull(reversalTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, reversalTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, reversalTx.type)
+        assertEquals(850.0, reversalTx.amount, 0.01)
+    }
+
+    @Test
+    fun parsesOtgAsImBank() {
+        val sms = "Account 0123***456 was debited KES 1,275.00 for POS purchase at NAIVAS on 14/12/2026. Available balance is KES 9,725.00. Ref IM765432"
+        val tx = SmsParser.parseSingleSms(sms, "OTG", null)
+        assertNotNull(tx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, tx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, tx.type)
+        assertEquals(1275.0, tx.amount, 0.01)
+        assertEquals(9725.0, tx.balance!!, 0.01)
+    }
 }

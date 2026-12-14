@@ -147,7 +147,7 @@ object SmsParser {
                 parseMpesa(text, smsTimestamp)
             }
             // I&M Bank Kenya (I&M, I & M, IMBANK, OTG)
-            upperSender.contains("I&M") || upperSender.contains("I & M") || upperSender.contains("IMBANK") ||
+            upperSender.contains("I&M") || upperSender.contains("I & M") || upperSender.contains("IMBANK") || upperSender == "OTG" ||
                     upperText.contains("I&M") || upperText.contains("I & M") || upperText.contains("I AND M") || upperText.contains("IMBANK") -> {
                 parseImBank(text, smsTimestamp)
             }
@@ -195,7 +195,10 @@ object SmsParser {
                 parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
             // Generic Bank / Financial SMS pattern fallback
-            upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFERRED") -> {
+            upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFERRED") ||
+                    upperText.contains("HAS BEEN DEBITED") || upperText.contains("HAS BEEN CREDITED") ||
+                    upperText.contains("PURCHASE") || upperText.contains("WITHDRAWAL") ||
+                    upperText.contains("AVAILABLE BALANCE") || upperText.contains("ACCOUNT BALANCE") -> {
                 parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
             else -> null
@@ -631,11 +634,13 @@ object SmsParser {
 
         val lower = text.lowercase()
         val isCredit = lower.contains("credited") || lower.contains("credit of") ||
-                lower.contains("received") || lower.contains("deposited") || lower.contains("reversal")
+                lower.contains("received") || lower.contains("deposited") || lower.contains("reversal") ||
+                lower.contains("incoming") || lower.contains("cr ")
         val isDebit = lower.contains("debited") || lower.contains("debit of") ||
                 lower.contains("withdrawn") || lower.contains("transferred") ||
                 lower.contains("paid") || lower.contains("sent") ||
-                lower.contains("purchase") || lower.contains("used for") || lower.contains("spent")
+                lower.contains("purchase") || lower.contains("used for") || lower.contains("spent") ||
+                lower.contains("pos") || lower.contains("atm") || lower.contains("withdrawal") || lower.contains("dr ")
 
         if (!isDebit && !isCredit) return null
 
@@ -735,17 +740,18 @@ object SmsParser {
 
         val lower = text.lowercase()
         val isCredit = lower.contains("credited") || lower.contains("received") ||
-                lower.contains("deposited") || lower.contains("reversal")
+                lower.contains("deposited") || lower.contains("reversal") || lower.contains("cr ")
         val isDebit = lower.contains("debited") || lower.contains("paid") ||
                 lower.contains("sent") || lower.contains("withdrawn") ||
-                lower.contains("transferred") || lower.contains("purchase")
+                lower.contains("transferred") || lower.contains("purchase") ||
+                lower.contains("pos") || lower.contains("atm") || lower.contains("dr ")
         if (!isDebit && !isCredit) return null
 
         val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
         val upperSender = (sender ?: "").uppercase()
         val upperText = text.uppercase()
         val source = when {
-            upperSender.contains("I&M") || upperSender.contains("IMBANK") || upperText.contains("I&M BANK") -> TransactionSource.IM_BANK
+            upperSender.contains("I&M") || upperSender.contains("IMBANK") || upperSender == "OTG" || upperText.contains("I&M BANK") -> TransactionSource.IM_BANK
             upperSender.contains("DTB") || upperText.contains("DIAMOND TRUST") || upperText.contains("DTB") -> TransactionSource.DTB
             upperSender.contains("FAMILY") || upperSender.contains("FAMILY BANK") || upperText.contains("FAMILY BANK") -> TransactionSource.FAMILY_BANK
             upperSender.contains("EQUITY") || upperText.contains("EQUITY") -> TransactionSource.EQUITY

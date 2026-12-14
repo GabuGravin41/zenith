@@ -45,8 +45,10 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         try {
-            // We no longer auto-trigger scans here to prevent startup crashes.
-            // Scans can be triggered manually or via periodic background tasks.
+            val smsGranted = results[Manifest.permission.READ_SMS] == true
+            if (smsGranted) {
+                viewModel.manualScanSms(fullScan = true)
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -213,7 +215,13 @@ fun MainScreen(viewModel: MainViewModel, onCheckPermissions: () -> Unit) {
                 composable(Screen.AiChat.route) { AiChatScreen(viewModel) }
                 composable(Screen.MediaFilter.route) { MediaFilterScreen(viewModel) }
                 composable(Screen.Profile.route) { ProfileScreen(viewModel) }
-                composable(Screen.Settings.route) { SettingsScreen(viewModel, onBack = { navController.popBackStack() }) }
+                composable(Screen.Settings.route) {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onRequestSmsPermission = onCheckPermissions
+                    )
+                }
             }
         }
     }

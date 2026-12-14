@@ -1,5 +1,7 @@
 package com.zenith.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,10 +17,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.zenith.ui.MainViewModel
+import androidx.core.content.ContextCompat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+fun SettingsScreen(
+    viewModel: MainViewModel,
+    onBack: () -> Unit,
+    onRequestSmsPermission: () -> Unit
+) {
     val aiApiKey by viewModel.aiApiKey.collectAsState()
     val aiProviderUrl by viewModel.aiProviderUrl.collectAsState()
     val userName by viewModel.userName.collectAsState()
@@ -140,6 +147,41 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 },
                 modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
             )
+
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val smsGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_SMS
+            ) == PackageManager.PERMISSION_GRANTED
+            val isScanning by viewModel.isScanning.collectAsState()
+
+            Text("SMS Financial Sync", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        if (smsGranted) "SMS permission is granted. A full sync scans all available financial SMS messages."
+                        else "SMS permission is required to read M-Pesa and bank transaction alerts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (smsGranted) Color(0xFF10B981) else Color.Red
+                    )
+                    Button(
+                        onClick = {
+                            if (smsGranted) viewModel.manualScanSms(fullScan = true)
+                            else onRequestSmsPermission()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !isScanning,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (isScanning) "Scanning SMS..." else if (smsGranted) "Run Full SMS Sync" else "Grant SMS Permission")
+                    }
+                }
+            }
 
             Spacer(Modifier.height(40.dp))
             

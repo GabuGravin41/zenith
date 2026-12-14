@@ -168,15 +168,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun autoRescanIfEmpty() {
         viewModelScope.launch(Dispatchers.IO) {
-            val count = db.transactionDao().getTransactionCount()
-            if (count == 0) {
-                val hasSmsPerm = androidx.core.content.ContextCompat.checkSelfPermission(
-                    getApplication(),
-                    android.Manifest.permission.READ_SMS
-                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                if (hasSmsPerm) {
-                    manualScanSms(fullScan = true)
-                }
+            val hasSmsPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                getApplication(),
+                android.Manifest.permission.READ_SMS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (hasSmsPerm) {
+                manualScanSms(fullScan = true)
             }
         }
     }
