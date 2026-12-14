@@ -42,7 +42,9 @@ object SmsParser {
     private val rxMpesaSent      = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+sent\\s+to\\s+(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE)
     private val rxMpesaPaid      = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+paid\\s+to\\s+(.+?)\\.", RegexOption.IGNORE_CASE)
     private val rxMpesaWithdraw  = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+withdrawn\\s+from\\s+(?:agent\\s+)?(.+?)(?:\\s+\\d{10}|\\s+on)", RegexOption.IGNORE_CASE)
-    private val rxMpesaAirtime   = Regex("bought\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+of\\s+airtime", RegexOption.IGNORE_CASE)
+    private val rxMpesaTransferred = Regex("Ksh\\s*([\\d,]+\\.?\\d*)\\s+transferred\\s+to\\s+(.+?)\\s+(?:\\d{1,2}/\\d{1,2}/\\d{2,4}|on)", RegexOption.IGNORE_CASE)
+    private val rxMpesaReversal = Regex("Reversal\\s+of\\s+transaction\\s+[A-Z0-9]+.*?Ksh\\s*([\\d,]+\\.?\\d*)\\s+is\\s+credited", RegexOption.IGNORE_CASE)
+    private val rxMpesaAirtime = Regex("bought\\s+Ksh\\s*([\\d,]+\\.?\\d*)\\s+of\\s+airtime", RegexOption.IGNORE_CASE)
     private val rxTrailingPhone  = Regex("\\s+(?:\\+?254|0)?[0-9*]{7,13}$")
     private val rxMultiSpace     = Regex("\\s+")
 
@@ -330,10 +332,77 @@ object SmsParser {
             )
         }
 
+        // 6. Reversal
+        val reversalMatch = rxMpesaReversal.find(text)
+        if (reversalMatch != null) {
+            val amount = parseAmount(reversalMatch.groupValues[1])
+            val description = "M-Pesa reversal credited"
+            return Transaction(
+                id = generateId(confirmRef, text, smsTimestamp),
+                date = date,
+                amount = amount,
+                type = TransactionType.CREDIT,
+                description = description,
+                category = Category.TRANSFER,
+                source = TransactionSource.MPESA,
+                rawText = text,
+                balance = balance,
+                reference = confirmRef,
+                fee = 0.0,
+                partyName = "M-Pesa"
+            )
+        }
+
+        // 7. Transferred
+        val transferredMatch = rxMpesaTransferred.find(text)
+        if (transferredMatch != null) {
+            val amount = parseAmount(transferredMatch.groupValues[1])
+            val rawParty = cleanPartyName(transferredMatch.groupValues[2])
+            val description = "Transferred to $rawParty"
+            return Transaction(
+                id = generateId(confirmRef, text, smsTimestamp),
+                date = date,
+                amount = amount,
+                type = TransactionType.DEBIT,
+                description = description,
+                category = FinanceCategories.categorize(description, TransactionType.DEBIT),
+                source = TransactionSource.MPESA,
+                rawText = text,
+                balance = balance,
+                reference = confirmRef,
+                fee = fee,
+                partyName = rawParty
+            )
+        }
+
         return null
     }
 
     private fun parseEquity(text: String, smsTimestamp: Long? = null): Transaction? {
+        val equityDepositMatch = Regex("transaction\\s+of\\s*(?:KES|Ksh)[.]?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        if (equityDepositMatch != null && text.contains("deposited", ignoreCase = true)) {
+            val amount = parseAmount(equityDepositMatch.groupValues[1])
+            val partyMatch = Regex("in\\s+favor\\s+of\\s+(.+?)\\s+Ref(?:erence)?[.]?\\s*(?:Number)?", RegexOption.IGNORE_CASE).find(text)
+            val party = cleanPartyName(partyMatch?.groupValues?.get(1) ?: "Equity Account")
+            val refMatch = Regex("Ref(?:erence)?[.]?\\s*(?:Number[.]?\\s*)?([A-Z0-9]+)", RegexOption.IGNORE_CASE).find(text)
+            val reference = refMatch?.groupValues?.get(1)
+            val description = "Equity: Received from $party"
+            return Transaction(
+                id = generateId(reference, text, smsTimestamp),
+                date = extractGenericDate(text, smsTimestamp),
+                amount = amount,
+                type = TransactionType.CREDIT,
+                description = description,
+                category = FinanceCategories.categorize(description, TransactionType.CREDIT),
+                source = TransactionSource.EQUITY,
+                rawText = text,
+                balance = null,
+                reference = reference,
+                fee = extractFee(text),
+                partyName = party
+            )
+        }
+
         val debitMatch = Regex("(?:debited\\s+(?:with|by)?|debit\\s+of)\\s*(?:KES|Ksh)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
             ?: Regex("(?:KES|Ksh)\\s*([\\d,]+\\.?\\d*)\\s+debited", RegexOption.IGNORE_CASE).find(text)
         val creditMatch = Regex("(?:credited\\s+(?:with|by)?|credit\\s+of)\\s*(?:KES|Ksh)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)

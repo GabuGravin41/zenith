@@ -2,6 +2,7 @@ package com.zenith.worker
 
 import android.content.Context
 import android.provider.Telephony
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.zenith.data.local.AppDatabase
@@ -65,6 +66,16 @@ class SmsScanWorker(
                 val smsDate = if (dateIndex >= 0 && !it.isNull(dateIndex)) it.getLong(dateIndex) else null
                 
                 val transaction = SmsParser.parseSingleSms(body, address, smsDate)
+
+                if (transaction == null) {
+                    val upper = body.uppercase()
+                    val likelyBankSms = upper.contains("I&M") || upper.contains("IMBANK") || upper.contains("OTG") ||
+                        upper.contains("EQUITY") || upper.contains("KCB") || upper.contains("ACCOUNT") &&
+                        (upper.contains("DEBIT") || upper.contains("CREDIT") || upper.contains("BALANCE") || upper.contains("PURCHASE") || upper.contains("TRANSFER"))
+                    if (likelyBankSms) {
+                        Log.d("ZenithSmsDiag", "UNMATCHED address=$address body=$body")
+                    }
+                }
                 
                 if (transaction != null) {
                     val savedCategory = savedCategories[transaction.description]
@@ -92,6 +103,9 @@ class SmsScanWorker(
                             partyName = transaction.partyName
                         )
                     )
+                } else {
+                    // Log unmatched SMS for further analysis
+                    Log.d("SmsScanWorker", "Unmatched SMS - Body: $body, Address: $address, Date: $smsDate")
                 }
                 count++
             }

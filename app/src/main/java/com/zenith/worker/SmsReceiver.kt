@@ -26,6 +26,13 @@ class SmsReceiver : BroadcastReceiver() {
             Log.d("SmsReceiver", "Received SMS from $address")
 
             val transaction = SmsParser.parseSingleSms(fullBody, address, timestamp)
+            if (transaction == null) {
+                val upper = fullBody.uppercase()
+                val likelyBankSms = upper.contains("I&M") || upper.contains("IMBANK") || upper.contains("OTG") ||
+                    upper.contains("EQUITY") || upper.contains("KCB") || upper.contains("ACCOUNT") &&
+                    (upper.contains("DEBIT") || upper.contains("CREDIT") || upper.contains("BALANCE") || upper.contains("PURCHASE") || upper.contains("TRANSFER"))
+                if (likelyBankSms) Log.d("ZenithSmsDiag", "LIVE_UNMATCHED address=$address body=$fullBody")
+            }
             if (transaction != null) {
                 saveTransaction(context, transaction)
             }

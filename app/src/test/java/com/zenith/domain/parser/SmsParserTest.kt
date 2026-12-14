@@ -172,4 +172,16 @@ class SmsParserTest {
         assertEquals(1275.0, tx.amount, 0.01)
         assertEquals(9725.0, tx.balance!!, 0.01)
     }
+
+    @Test
+    fun parsesRealEquityDeposits() {
+        val sms = "Dear DALTON OMONDI OPONDO, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of DALTON OMONDI OPONDO Ref. Number UL5HU4HFHV on 05-12-2026 at 17:08. Thank you."
+        val tx = SmsParser.parseSingleSms(sms, "Equity Bank", null)
+        assertNotNull(tx)
+        assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, tx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, tx.type)
+        assertEquals(4000.0, tx.amount, 0.01)
+        assertEquals("UL5HU4HFHV", tx.reference)
+        assertEquals("DALTON OMONDI OPONDO", tx.partyName)
+    }
 }
