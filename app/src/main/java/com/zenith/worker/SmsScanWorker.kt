@@ -7,6 +7,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.zenith.data.local.AppDatabase
 import com.zenith.data.local.TransactionEntity
+import com.zenith.domain.SmsScanDiagnostics
+import com.zenith.domain.SmsScanReport
+import com.zenith.domain.UnmatchedSmsSample
 import com.zenith.domain.model.Category
 import com.zenith.domain.parser.SmsParser
 import com.zenith.util.NotificationHelper
@@ -25,11 +28,13 @@ class SmsScanWorker(
 
     override suspend fun doWork(): Result = scanMutex.withLock {
         val isFullScan = inputData.getBoolean("full_scan", false)
-        val maxMessages = if (isFullScan) Int.MAX_VALUE else 200
+        val isRebuild = inputData.getBoolean("rebuild", false)
+        val maxMessages = if (isFullScan || isRebuild) Int.MAX_VALUE else 200
 
+        // Read ONLY Inbox SMSes (never outgoing sent chats or drafts)
         val cursor = try {
             applicationContext.contentResolver.query(
-                Telephony.Sms.CONTENT_URI,
+                Telephony.Sms.Inbox.CONTENT_URI,
                 arrayOf(Telephony.Sms.BODY, Telephony.Sms.ADDRESS, Telephony.Sms.DATE),
                 null,
                 null,
@@ -44,6 +49,10 @@ class SmsScanWorker(
         val dao = db.transactionDao()
         val providerDao = db.providerCategoryDao()
 
+        if (isRebuild) {
+            dao.clearAllTransactions()
+        }
+
         // 1. Pre-load all learned provider categories into memory ONCE
         val savedCategories = try {
             providerDao.getAllCategoriesList().associate { it.providerName to it.category }
@@ -52,38 +61,28 @@ class SmsScanWorker(
         }
 
         val pendingEntities = mutableListOf<TransactionEntity>()
+        val sourceCounts = mutableMapOf<String, Int>()
+        val unmatchedSamples = mutableListOf<UnmatchedSmsSample>()
+        var totalRead = 0
 
         cursor?.use {
             val bodyIndex = it.getColumnIndex(Telephony.Sms.BODY)
             val addressIndex = it.getColumnIndex(Telephony.Sms.ADDRESS)
             val dateIndex = it.getColumnIndex(Telephony.Sms.DATE)
-            
-            var count = 0
 
-            while (it.moveToNext() && (isFullScan || count < maxMessages)) {
+            while (it.moveToNext() && ((isFullScan || isRebuild) || totalRead < maxMessages)) {
                 val body = it.getString(bodyIndex) ?: ""
                 val address = if (addressIndex >= 0) it.getString(addressIndex) else null
                 val smsDate = if (dateIndex >= 0 && !it.isNull(dateIndex)) it.getLong(dateIndex) else null
-                
+
                 val transaction = SmsParser.parseSingleSms(body, address, smsDate)
 
-                if (transaction == null) {
-                    val upper = body.uppercase()
-                    val likelyBankSms = upper.contains("I&M") || upper.contains("IMBANK") || upper.contains("OTG") ||
-                        upper.contains("EQUITY") || upper.contains("KCB") || upper.contains("ACCOUNT") &&
-                        (upper.contains("DEBIT") || upper.contains("CREDIT") || upper.contains("BALANCE") || upper.contains("PURCHASE") || upper.contains("TRANSFER"))
-                    if (likelyBankSms) {
-                        Log.d("ZenithSmsDiag", "UNMATCHED address=$address body=$body")
-                    }
-                }
-                
                 if (transaction != null) {
                     val savedCategory = savedCategories[transaction.description]
                     val finalCategory = savedCategory ?: transaction.category.name
 
-                    // Ambiguous transfer check: if categorized as TRANSFER and not explicitly saved
-                    val needsReview = (finalCategory == Category.TRANSFER.name && 
-                            savedCategory == null && 
+                    val needsReview = (finalCategory == Category.TRANSFER.name &&
+                            savedCategory == null &&
                             !transaction.description.contains("bank", ignoreCase = true))
 
                     pendingEntities.add(
@@ -103,11 +102,24 @@ class SmsScanWorker(
                             partyName = transaction.partyName
                         )
                     )
+                    sourceCounts[transaction.source.name] = (sourceCounts[transaction.source.name] ?: 0) + 1
                 } else {
-                    // Log unmatched SMS for further analysis
-                    Log.d("SmsScanWorker", "Unmatched SMS - Body: $body, Address: $address, Date: $smsDate")
+                    val reason = SmsParser.diagnoseSkippedReason(body, address)
+                    if (reason != null && reason != "OTP / Security code" && reason != "Promotional") {
+                        Log.d("ZenithSmsDiag", "SKIPPED ($reason) sender=$address body=$body")
+                        if (unmatchedSamples.size < 30) {
+                            unmatchedSamples.add(
+                                UnmatchedSmsSample(
+                                    sender = address ?: "Unknown",
+                                    body = body,
+                                    timestamp = smsDate ?: 0L,
+                                    reason = reason
+                                )
+                            )
+                        }
+                    }
                 }
-                count++
+                totalRead++
             }
         }
 
@@ -120,11 +132,22 @@ class SmsScanWorker(
             }
         }
 
+        SmsScanDiagnostics.update(
+            SmsScanReport(
+                lastScanMillis = System.currentTimeMillis(),
+                totalSmsRead = totalRead,
+                totalParsed = pendingEntities.size,
+                newlyInserted = newTransactionsCount,
+                countsBySource = sourceCounts.toMap(),
+                unmatchedFinancialSamples = unmatchedSamples.toList()
+            )
+        )
+
         if (newTransactionsCount > 0) {
             NotificationHelper.showNotification(
                 applicationContext,
                 "Sync Complete",
-                "Found $newTransactionsCount new transactions across your SMS history."
+                "Found $newTransactionsCount new transactions across ${sourceCounts.size} account(s)."
             )
         }
 

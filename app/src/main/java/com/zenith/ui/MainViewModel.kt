@@ -240,11 +240,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun manualScanSms(fullScan: Boolean = false) {
+    val smsScanReport = com.zenith.domain.SmsScanDiagnostics.report
+
+    fun manualScanSms(fullScan: Boolean = false, rebuild: Boolean = false) {
         viewModelScope.launch {
             _isScanning.value = true
             val data = androidx.work.Data.Builder()
-                .putBoolean("full_scan", fullScan)
+                .putBoolean("full_scan", fullScan || rebuild)
+                .putBoolean("rebuild", rebuild)
                 .build()
             val workRequest = OneTimeWorkRequestBuilder<SmsScanWorker>()
                 .setInputData(data)

@@ -208,4 +208,50 @@ class SmsParserTest {
         val otpSms = "Dear Customer, your OTP is 123456. It expires in 5 minutes."
         assertNull(SmsParser.parseSingleSms(otpSms, "UNKNOWN123", null))
     }
+
+    @Test
+    fun mpesaAndEquityWithSameReferenceDoNotCollide() {
+        val mpesaSms = "UL5HU4HFHV Confirmed. Ksh4,000.00 sent to Equity Bank for account 0123456 on 5/12/26 at 5:08 PM. New M-PESA balance is Ksh1,200.00. Transaction cost, Ksh33.00."
+        val equitySms = "Dear DALTON OMONDI OPONDO, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of DALTON OMONDI OPONDO Ref. Number UL5HU4HFHV on 05-12-2026 at 17:08. Thank you."
+
+        val mpesaTx = SmsParser.parseSingleSms(mpesaSms, "MPESA", null)!!
+        val equityTx = SmsParser.parseSingleSms(equitySms, "Equity Bank", null)!!
+
+        assertNotEquals(
+            "M-Pesa and Equity sharing ref UL5HU4HFHV must have distinct IDs so SQLite does not drop the bank SMS",
+            mpesaTx.id,
+            equityTx.id
+        )
+        assertEquals(com.zenith.domain.model.TransactionSource.MPESA, mpesaTx.source)
+        assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, equityTx.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, mpesaTx.type)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, equityTx.type)
+    }
+
+    @Test
+    fun dearCustomerBankSmsWithoutBankNameInBodyAndCreditViaTransfer() {
+        val imCreditViaTransfer = "Dear Customer, your account 010***789 has been credited with KES. 15,000.00 via PesaLink transfer from ACME LTD on 10/12/2026. Available balance: KES. 42,300.50."
+        val creditTx = SmsParser.parseSingleSms(imCreditViaTransfer, "I&M Bank", null)
+        assertNotNull(creditTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, creditTx!!.source)
+        assertEquals("Credited via transfer must be CREDIT, not DEBIT", com.zenith.domain.model.TransactionType.CREDIT, creditTx.type)
+        assertEquals(15000.0, creditTx.amount, 0.01)
+        assertEquals(42300.50, creditTx.balance!!, 0.01)
+
+        val imCardSms = "Dear Customer, your card ending 4321 was used for KES. 1,250.00 at NAIVAS SUPERMARKET on 11/12/2026. Dial *458# to check balance."
+        val cardTx = SmsParser.parseSingleSms(imCardSms, "I&M", null)
+        assertNotNull(cardTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, cardTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, cardTx.type)
+        assertEquals(1250.0, cardTx.amount, 0.01)
+        assertNull("Must not grab USSD *458# as account balance", cardTx.balance)
+
+        val equitySent = "Dear Customer, you have sent KES. 3,500.00 to JANE DOE on 12/12/2026. Check balance on *247#."
+        val sentTx = SmsParser.parseSingleSms(equitySent, "Equity Bank", null)
+        assertNotNull(sentTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, sentTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, sentTx.type)
+        assertEquals(3500.0, sentTx.amount, 0.01)
+        assertNull("Must not grab USSD *247# as account balance", sentTx.balance)
+    }
 }

@@ -34,6 +34,9 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transactions")
     suspend fun getTransactionCount(): Int
 
+    @Query("DELETE FROM transactions")
+    suspend fun clearAllTransactions()
+
     @Query("SELECT balance FROM transactions WHERE balance IS NOT NULL ORDER BY date DESC LIMIT 1")
     fun getLatestBalance(): Flow<Double?>
 
