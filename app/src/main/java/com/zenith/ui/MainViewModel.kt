@@ -10,6 +10,7 @@ import com.zenith.data.local.TransactionEntity
 import com.zenith.data.local.SourceBalance
 import com.zenith.data.local.MediaFilterEntity
 import com.zenith.data.local.PartyOverrideEntity
+import com.zenith.data.local.RepaymentPlanEntity
 import com.zenith.data.SettingsManager
 import com.zenith.domain.InsightsEngine
 import com.zenith.domain.MediaScanner
@@ -75,6 +76,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val partyOverrides: StateFlow<List<PartyOverrideEntity>> = db.partyOverrideDao().getAllOverrides()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val repaymentPlans: StateFlow<List<RepaymentPlanEntity>> = db.repaymentPlanDao().getAllPlans()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun saveRepaymentPlan(plan: RepaymentPlanEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.repaymentPlanDao().upsert(plan.copy(updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun deleteRepaymentPlan(partyName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.repaymentPlanDao().delete(partyName)
+        }
+    }
 
     fun toggleFlipParty(partyName: String, currentlyFlipped: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {

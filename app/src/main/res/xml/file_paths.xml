@@ -4,4 +4,7 @@
     <external-path name="external_files" path="." />
     <!-- Allow sharing from app-specific external storage -->
     <external-files-path name="external_app_files" path="." />
+    <!-- Private app-internal evidence vault (photos & documents for repayment agreements) -->
+    <files-path name="evidence_files" path="evidence/" />
+    <cache-path name="cache_files" path="." />
 </paths>

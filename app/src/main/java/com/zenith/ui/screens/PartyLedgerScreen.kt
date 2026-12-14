@@ -39,7 +39,12 @@ fun PartyLedgerScreen(
 ) {
     val transactions by viewModel.transactions.collectAsState()
     val partyOverrides by viewModel.partyOverrides.collectAsState()
+    val repaymentPlans by viewModel.repaymentPlans.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
+
+    val planByParty = remember(repaymentPlans) {
+        repaymentPlans.associateBy { it.partyName.lowercase() }
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedParty by remember { mutableStateOf<String?>(null) }
@@ -402,8 +407,13 @@ fun PartyLedgerScreen(
                     }
 
                     items(displayList, key = { it.name }) { entry ->
+                        val activePlan = planByParty[entry.name.lowercase()]
+                        val planProg = remember(activePlan, entry.transactions) {
+                            activePlan?.let { PartyLedgerEngine.evaluateRepaymentPlan(it, entry.transactions) }
+                        }
                         PartyLedgerCard(
                             entry = entry,
+                            planProgress = planProg,
                             isExpanded = selectedParty == entry.name,
                             isPrivacyMode = isPrivacyMode,
                             onToggleExpand = { selectedParty = if (selectedParty == entry.name) null else entry.name },
@@ -427,6 +437,7 @@ fun PartyLedgerScreen(
 @Composable
 private fun PartyLedgerCard(
     entry: PartyLedgerSummary,
+    planProgress: PartyLedgerEngine.RepaymentProgress?,
     isExpanded: Boolean,
     isPrivacyMode: Boolean,
     onToggleExpand: () -> Unit,
@@ -523,6 +534,22 @@ private fun PartyLedgerCard(
                             color = accentColor,
                             fontWeight = FontWeight.SemiBold
                         )
+                        if (planProgress != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF6366F1).copy(alpha = 0.14f),
+                                modifier = Modifier.padding(top = 3.dp)
+                            ) {
+                                Text(
+                                    text = if (isPrivacyMode) "Plan active •••"
+                                    else "Agreed: KES ${String.format("%,.0f", planProgress.remaining)} left / ${String.format("%,.0f", planProgress.plan.agreedAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF4F46E5),
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

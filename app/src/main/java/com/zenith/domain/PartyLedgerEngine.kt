@@ -1,8 +1,10 @@
 package com.zenith.domain
 
 import com.zenith.data.local.PartyOverrideEntity
+import com.zenith.data.local.RepaymentPlanEntity
 import com.zenith.data.local.TransactionEntity
 import kotlin.math.abs
+import kotlin.math.max
 
 enum class PartyRelationshipTag(val label: String, val colorHex: Long) {
     DEBT("Debt / Personal", 0xFF10B981),       // Green / Red based on direction
@@ -65,6 +67,53 @@ object PartyLedgerEngine {
         val totalFees: Double,
         val txCount: Int
     )
+
+    data class RepaymentProgress(
+        val plan: RepaymentPlanEntity,
+        val smsPaidSinceAgreement: Double,
+        val smsPaymentCount: Int,
+        val manualPaid: Double,
+        val totalPaid: Double,
+        val remaining: Double,
+        val progressRatio: Float,
+        val daysUntilDue: Long? // negative = overdue
+    )
+
+    /**
+     * Automatically calculates live repayment progress against an agreement by matching
+     * every SMS repayment on or after plan.agreementDate + any manual cash repaid.
+     */
+    fun evaluateRepaymentPlan(
+        plan: RepaymentPlanEntity,
+        partyTransactions: List<TransactionEntity>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): RepaymentProgress {
+        val targetType = if (plan.direction == "I_OWE") "DEBIT" else "CREDIT"
+        val qualifying = partyTransactions.filter { tx ->
+            tx.type == targetType && tx.date >= plan.agreementDate
+        }
+        val smsPaid = qualifying.sumOf { it.amount }
+        val totalPaid = smsPaid + plan.manualPaidAmount
+        val remaining = max(0.0, plan.agreedAmount - totalPaid)
+        val ratio = if (plan.agreedAmount > 0.0) {
+            (totalPaid / plan.agreedAmount).toFloat().coerceIn(0f, 1f)
+        } else 0f
+
+        val daysUntilDue = plan.dueDate?.let { due ->
+            (due - nowMillis) / (24L * 60L * 60L * 1000L)
+        }
+
+        return RepaymentProgress(
+            plan = plan,
+            smsPaidSinceAgreement = smsPaid,
+            smsPaymentCount = qualifying.size,
+            manualPaid = plan.manualPaidAmount,
+            totalPaid = totalPaid,
+            remaining = remaining,
+            progressRatio = ratio,
+            daysUntilDue = daysUntilDue
+        )
+    }
 
     /**
      * Aggregates direct bank SMS activity per bank source (I&M Bank, Equity, KCB, Co-op, etc.)

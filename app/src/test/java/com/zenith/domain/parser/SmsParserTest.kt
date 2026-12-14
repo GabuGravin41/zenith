@@ -387,4 +387,48 @@ class SmsParserTest {
         assertFalse(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Cooperative Collection"))
         assertTrue(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Equity Paybill"))
     }
+
+    @Test
+    fun evaluatesRepaymentPlanProgressAccuratelyFromAgreementDate() {
+        val agreementStart = 1796083200000L // Dec 1, 2026
+        val beforeAgreement = agreementStart - 10L * 24 * 60 * 60 * 1000L
+        val afterAgreement1 = agreementStart + 4L * 24 * 60 * 60 * 1000L
+        val afterAgreement2 = agreementStart + 10L * 24 * 60 * 60 * 1000L
+
+        val plan = com.zenith.data.local.RepaymentPlanEntity(
+            partyName = "Nicky Mokaya Nyauncho",
+            direction = "OWES_ME",
+            agreedAmount = 95000.0,
+            agreementDate = agreementStart,
+            manualPaidAmount = 5000.0,
+            frequency = "Monthly",
+            notes = "Lost 80k initial capital; agreed to repay 95k"
+        )
+
+        val txs = listOf(
+            // Old payment BEFORE the agreement date -> must NOT count toward the 95k repayment
+            com.zenith.data.local.TransactionEntity(
+                id = "old", date = beforeAgreement, amount = 12000.0, type = "CREDIT",
+                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+            ),
+            // Two repayments AFTER agreement date -> 10k + 15k = 25k via SMS
+            com.zenith.data.local.TransactionEntity(
+                id = "r1", date = afterAgreement1, amount = 10000.0, type = "CREDIT",
+                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+            ),
+            com.zenith.data.local.TransactionEntity(
+                id = "r2", date = afterAgreement2, amount = 15000.0, type = "CREDIT",
+                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+            )
+        )
+
+        val progress = com.zenith.domain.PartyLedgerEngine.evaluateRepaymentPlan(plan, txs)
+        assertEquals(25000.0, progress.smsPaidSinceAgreement, 0.01)
+        assertEquals(2, progress.smsPaymentCount)
+        assertEquals(30000.0, progress.totalPaid, 0.01) // 25k SMS + 5k manual cash
+        assertEquals(65000.0, progress.remaining, 0.01) // 95k - 30k = 65k left
+    }
 }

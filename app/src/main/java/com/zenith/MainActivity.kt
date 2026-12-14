@@ -186,7 +186,23 @@ fun MainScreen(viewModel: MainViewModel, onCheckPermissions: () -> Unit) {
                         partyName = decoded,
                         viewModel = viewModel,
                         onNavigateBack = { navController.popBackStack() },
-                        onNavigateToDetail = { id -> navController.navigate("transaction_detail/$id") }
+                        onNavigateToDetail = { id -> navController.navigate("transaction_detail/$id") },
+                        onOpenRepaymentPlan = { name ->
+                            val encoded = java.net.URLEncoder.encode(name, "UTF-8")
+                            navController.navigate("repayment_plan/$encoded")
+                        }
+                    )
+                }
+                composable(
+                    Screen.RepaymentPlan.route,
+                    arguments = listOf(navArgument("partyName") { type = NavType.StringType })
+                ) { backStackEntry ->
+                    val raw = backStackEntry.arguments?.getString("partyName") ?: ""
+                    val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+                    RepaymentPlanScreen(
+                        partyName = decoded,
+                        viewModel = viewModel,
+                        onNavigateBack = { navController.popBackStack() }
                     )
                 }
                 composable(Screen.TransactionFees.route) {

@@ -49,10 +49,12 @@ fun PartyStatementScreen(
     partyName: String,
     viewModel: MainViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToDetail: (String) -> Unit
+    onNavigateToDetail: (String) -> Unit,
+    onOpenRepaymentPlan: (String) -> Unit = {}
 ) {
     val transactions by viewModel.transactions.collectAsState()
     val partyOverrides by viewModel.partyOverrides.collectAsState()
+    val repaymentPlans by viewModel.repaymentPlans.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
 
     var activeFilter by remember { mutableStateOf(StatementFilter.ALL) }
@@ -83,6 +85,15 @@ fun PartyStatementScreen(
     val currentCashAdj = entry?.cashAdjustment ?: allTimeEntry?.cashAdjustment ?: 0.0
     val currentFlipped = entry?.isFlipped ?: allTimeEntry?.isFlipped ?: false
     val displayName = entry?.name ?: allTimeEntry?.name ?: partyName
+
+    val activePlan = remember(repaymentPlans, displayName) {
+        repaymentPlans.find { it.partyName.equals(displayName, ignoreCase = true) }
+    }
+    val planProgress = remember(activePlan, allTimeEntry) {
+        activePlan?.let {
+            PartyLedgerEngine.evaluateRepaymentPlan(it, allTimeEntry?.transactions ?: emptyList())
+        }
+    }
 
     val shortDateFmt = remember { SimpleDateFormat("dd MMM yy", Locale.getDefault()) }
 
@@ -470,9 +481,114 @@ fun PartyStatementScreen(
                 }
             }
 
+            // ── Repayment Agreement & Evidence Progress Card ──
+            if (planProgress != null) {
+                item {
+                    val p = planProgress.plan
+                    val evCount = p.evidenceList().size
+                    val isDone = planProgress.remaining <= 0.0
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenRepaymentPlan(displayName) },
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isDone) Color(0xFF10B981).copy(alpha = 0.14f)
+                            else Color(0xFF6366F1).copy(alpha = 0.12f)
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.Assignment,
+                                        contentDescription = null,
+                                        tint = if (isDone) Color(0xFF10B981) else Color(0xFF6366F1),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Repayment Agreement (${p.frequency})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    "${(planProgress.progressRatio * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isDone) Color(0xFF10B981) else Color(0xFF6366F1)
+                                )
+                            }
+
+                            LinearProgressIndicator(
+                                progress = { planProgress.progressRatio },
+                                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+                                color = if (isDone) Color(0xFF10B981) else Color(0xFF6366F1)
+                            )
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    "Remaining: ${fmtCoins(planProgress.remaining)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    "of ${fmtCoins(p.agreedAmount)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.Gray
+                                )
+                            }
+
+                            if (p.notes.isNotBlank()) {
+                                Text(
+                                    p.notes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    buildString {
+                                        append("Since ${shortDateFmt.format(Date(p.agreementDate))}")
+                                        if (p.dueDate != null) append(" • Due ${shortDateFmt.format(Date(p.dueDate))}")
+                                        if (evCount > 0) append(" • $evCount file(s)")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.Gray
+                                )
+                                Text("Edit / Evidence →", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // ── Quick Classification & Cash Offset Controls ──
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = { onOpenRepaymentPlan(displayName) },
+                            label = {
+                                Text(if (activePlan != null) "Edit Agreement" else "+ Repayment Plan")
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Assignment, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF6366F1))
+                            }
+                        )
+                    }
                     item {
                         AssistChip(
                             onClick = { showTagDialog = true },
