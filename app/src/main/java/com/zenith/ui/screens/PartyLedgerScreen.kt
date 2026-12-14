@@ -85,6 +85,9 @@ fun PartyLedgerScreen(
     val bankLedgers = remember(allLedgers) {
         allLedgers.filter { !it.isDismissed && it.relationshipTag == PartyRelationshipTag.SELF_BANK }
     }
+    val bankSourceSummaries = remember(timeFilteredTransactions) {
+        PartyLedgerEngine.buildBankSourceSummaries(timeFilteredTransactions)
+    }
 
     val activeSourceList = when (selectedTab) {
         0 -> debtLedgers
@@ -279,7 +282,7 @@ fun PartyLedgerScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            if (displayList.isEmpty()) {
+            if (displayList.isEmpty() && !(selectedTab == 2 && bankSourceSummaries.isNotEmpty())) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         when (selectedTab) {
@@ -296,8 +299,62 @@ fun PartyLedgerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    // ── Direct Bank Accounts Detected (I&M Bank, Equity, KCB, etc.) ──
+                    if (selectedTab == 2 && bankSourceSummaries.isNotEmpty()) {
+                        item(key = "detected_bank_accounts_header") {
+                            Text(
+                                "Detected Bank Accounts (${bankSourceSummaries.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        items(bankSourceSummaries, key = { "src_${it.source}" }) { bank ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E3A8A).copy(alpha = 0.10f))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.AccountBalance, contentDescription = null, tint = Color(0xFF3B82F6), modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(bank.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text("${bank.txCount} SMS txs", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column {
+                                            Text("Money In", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                            Text(fmt(bank.totalIn), fontWeight = FontWeight.Bold, color = Color(0xFF10B981))
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("Money Out", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                            Text(fmt(bank.totalOut), fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (displayList.isNotEmpty()) {
+                            item(key = "self_transfer_channels_header") {
+                                Text(
+                                    "Own-Bank Transfer Channels (${displayList.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
                     // ── Summary Banner for My Banks ──
-                    if (selectedTab == 2) {
+                    if (selectedTab == 2 && displayList.isNotEmpty()) {
                         item(key = "self_bank_summary") {
                             val totalToBanks = bankLedgers.sumOf { it.sent }
                             val totalFromBanks = bankLedgers.sumOf { it.received }

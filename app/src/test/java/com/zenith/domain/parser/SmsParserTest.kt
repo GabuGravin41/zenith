@@ -340,4 +340,51 @@ class SmsParserTest {
         assertTrue("Self-bank transfers should be excluded from avgMonthlyExpense, got ${forecast.avgMonthlyExpense}", forecast.avgMonthlyExpense < 30000.0)
         assertEquals(6, forecast.projectedPoints.size)
     }
+
+    @Test
+    fun parsesVerbatimImBankEquityAndBlocksSafaricomPromoSpam() {
+        // 1. Real I&M Bank -> M-Pesa transfer to Nicky Mokaya Nyauncho
+        val imTransfer = "Bank to M-PESA transfer of KES 16,100.00 to 0711665779 - Nicky Mokaya Nyauncho successfully processed. Transaction Ref ID: 6139WVQG9217. M-PESA Ref ID: ULC7V6FM66."
+        val imTx = SmsParser.parseSingleSms(imTransfer, "IANDMBANK", null)
+        assertNotNull(imTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, imTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, imTx.type)
+        assertEquals(16100.0, imTx.amount, 0.01)
+        assertEquals("Nicky Mokaya Nyauncho", imTx.partyName)
+        assertEquals("6139WVQG9217", imTx.reference)
+
+        // 2. Real I&M Bank paid to with (Acc ...)
+        val imPaid = "KES 80.00 paid to SAMUEL NGIGI MWANGI (Acc 11131) on 14/02/26 at 08:08 PM Ref: UBEHU6KJBO. Enquiries, call 0719088000."
+        val imPaidTx = SmsParser.parseSingleSms(imPaid, "IANDMBANK", null)!!
+        assertEquals("SAMUEL NGIGI MWANGI", imPaidTx.partyName)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, imPaidTx.type)
+
+        // 3. Real I&M Bank received from "... - KES ACC"
+        val imRecv = "You have received KES 1,000.00 from IAN MUHUHU CHEGE - KES ACC. Transaction Ref ID: 3497XKMM9631. Mpesa Ref ID: UB9HU648."
+        val imRecvTx = SmsParser.parseSingleSms(imRecv, "IANDMBANK", null)!!
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, imRecvTx.type)
+        assertEquals("IAN MUHUHU CHEGE", imRecvTx.partyName)
+
+        // 4. Real Equity Bank outgoing "has been credited to <phone> <Name>" MUST be DEBIT!
+        val eqOut = "Your transaction of Kshs. 5000.0  has been credited to  0711665779  Nicky Mokaya Nyauncho. Ref.  EQAA90EB6267A62. MPESA"
+        val eqOutTx = SmsParser.parseSingleSms(eqOut, "Equity Bank", null)!!
+        assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, eqOutTx.source)
+        assertEquals("Equity 'credited to <person>' must be DEBIT", com.zenith.domain.model.TransactionType.DEBIT, eqOutTx.type)
+        assertEquals(5000.0, eqOutTx.amount, 0.01)
+        assertEquals("Nicky Mokaya Nyauncho", eqOutTx.partyName)
+
+        // 5. Promo spam must be ignored completely
+        val promo1 = "Pata More na M-PESA Business Till! Good news! ALL Transactions up to Ksh 500 are NOW FREE, making it now more affordable"
+        val promo2 = "Stay connected with our love! You have received Sh20=45 Mins valid 3hrs. Keep talking, keep connecting."
+        val promo3 = "You have received S-HOOK Night bundle 5120.0 MB @Sh50. The bundle will be available for use from 12am to 6am"
+        assertNull(SmsParser.parseSingleSms(promo1, "SAFARICOM", null))
+        assertNull(SmsParser.parseSingleSms(promo2, "SAF_OfaMOTO", null))
+        assertNull(SmsParser.parseSingleSms(promo3, "Safaricom", null))
+
+        // 6. Merchant tills must NOT be auto-tagged as "My Own Bank"
+        assertFalse(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Lipa Na Kcb"))
+        assertFalse(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Boresha Sacco"))
+        assertFalse(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Cooperative Collection"))
+        assertTrue(com.zenith.domain.PartyLedgerEngine.isLikelySelfBank("Equity Paybill"))
+    }
 }

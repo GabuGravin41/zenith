@@ -52,10 +52,22 @@ object SmsParser {
     private val rxCurrencyBefore   = Regex("(?:KES|Kshs?|Shs?|USD|EUR|GBP)[.]?\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
     private val rxCurrencyAfter    = Regex("([\\d,]+(?:\\.\\d{1,2})?)\\s*(?:KES|Kshs?|USD|EUR|GBP)\\b", RegexOption.IGNORE_CASE)
     private val rxAmountOf         = Regex("(?:amount|sum|transaction|debit|credit|payment|transfer|deposit|withdrawal)\\s+of\\s+(?:KES|Kshs?|USD|EUR|GBP)?[.]?\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
-    private val rxBankRef          = Regex("(?:Ref(?:erence)?[.]?\\s*(?:Number|No)?[.]?|Txn\\s*Id|Transaction\\s*Id|Tran\\s*Id|Receipt\\s*(?:No)?)[:.\\s]+([A-Z0-9-]{5,24})", RegexOption.IGNORE_CASE)
+    private val rxBankRef          = Regex("(?:Transaction\\s+Ref(?:erence)?\\s*(?:ID|No)?|Ref(?:erence)?[.]?\\s*(?:Number|No|ID)?[.]?|Txn\\s*Id|Transaction\\s*Id|Tran\\s*Id|Receipt\\s*(?:No)?)[:.\\s]+([A-Z0-9-]{5,24})", RegexOption.IGNORE_CASE)
+
+    // High-priority real Kenyan bank sentence patterns (I&M Bank, Equity Bank, NBK, Boresha, etc.)
+    private val rxImBankToMpesa    = Regex("transfer\\s+of\\s+(?:KES|Kshs?|USD|EUR)[.]?\\s*([\\d,]+(?:\\.\\d{1,2})?)\\s+to\\s+(?:[0-9+]+\\s*-\\s*)?(.+?)\\s+successfully", RegexOption.IGNORE_CASE)
+    private val rxEquityCreditedTo = Regex("has\\s+been\\s+credited\\s+to\\s+(?:[0-9+]+\\s+)?([A-Za-z][A-Za-z\\s.'-]{2,45}?)(?:\\.|\\s+Ref|$)", RegexOption.IGNORE_CASE)
+    private val rxPaidToWithAcc    = Regex("paid\\s+to\\s+([A-Za-z0-9\\s.&'-]{2,45}?)(?:\\s*,|\\s*\\(Acc|\\s+on\\s+\\d|\\.|\\s+Ref|$)", RegexOption.IGNORE_CASE)
+    private val rxReceivedFromAcc  = Regex("received\\s+(?:KES|Kshs?|USD|EUR)[.]?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+from\\s+(.+?)(?:\\s*-\\s*KES\\s+ACC|\\s+on\\s+\\d|\\.|\\s+Transaction|\\s+Ref|$)", RegexOption.IGNORE_CASE)
+    private val rxTxnToReceived    = Regex("transaction\\s+of\\s+(?:KES|Kshs?)[.]?\\s*[\\d,]+(?:\\.\\d{1,2})?\\s+to\\s+(.+?)(?:\\s+Account|\\s+has\\s+been\\s+received)", RegexOption.IGNORE_CASE)
+    private val rxDepositedToParty = Regex("has\\s+been\\s+deposited\\s+to\\s+(?!Equity\\s+Account|your\\s+account)([A-Za-z0-9\\s.&'-]{2,45}?)(?:\\s+on\\s+\\d|\\.|\\s+Ref|$)", RegexOption.IGNORE_CASE)
+
     private val rxInFavorOf        = Regex("in\\s+favou?r\\s+of\\s+(.+?)(?:\\s+Ref|\\s+on\\s+\\d|\\.|,|$)", RegexOption.IGNORE_CASE)
-    private val rxDebitParty       = Regex("(?:sent\\s+to|paid\\s+to|transferred\\s+to|payment\\s+to|merchant[:\\s]+|beneficiary[:\\s]+|used\\s+at|purchase\\s+at|\\bto\\b|\\bat\\b)\\s+([A-Za-z0-9\\s,&.'/-]{2,48}?)(?:\\s+for\\s+account|\\s+on\\s+\\d|\\s+ref|\\s+bal|\\s+avail|\\s+via|\\s+using|\\.|,|$)", RegexOption.IGNORE_CASE)
-    private val rxCreditParty      = Regex("(?:received\\s+from|deposited\\s+by|credited\\s+by|transfer\\s+from|\\bfrom\\b|\\bby\\b)\\s+([A-Za-z0-9\\s,&.'/-]{2,48}?)(?:\\s+on\\s+\\d|\\s+ref|\\s+bal|\\s+avail|\\s+via|\\.|,|$)", RegexOption.IGNORE_CASE)
+    private val rxDebitParty       = Regex("(?:sent\\s+to|paid\\s+to|transferred\\s+to|payment\\s+to|merchant[:\\s]+|beneficiary[:\\s]+|used\\s+at|purchase\\s+at|\\bto\\b|\\bat\\b)\\s+([A-Za-z0-9\\s,&.'/-]{2,48}?)(?:\\s+for\\s+account|\\s*\\(Acc|\\s+on\\s+\\d|\\s+ref|\\s+bal|\\s+avail|\\s+via|\\s+using|\\s+successfully|\\.|,|$)", RegexOption.IGNORE_CASE)
+    private val rxCreditParty      = Regex("(?:received\\s+from|deposited\\s+by|credited\\s+by|transfer\\s+from|\\bfrom\\b|\\bby\\b)\\s+([A-Za-z0-9\\s,&.'/-]{2,48}?)(?:\\s*-\\s*KES\\s+ACC|\\s+on\\s+\\d|\\s+ref|\\s+bal|\\s+avail|\\s+via|\\.|,|$)", RegexOption.IGNORE_CASE)
+
+    private val rxLeadingPhone     = Regex("^(?:\\+?254|0)?[0-9*]{7,13}\\s*[-:]?\\s*")
+    private val rxTrailingAccLabel = Regex("\\s*-\\s*(?:KES|USD|EUR)\\s+ACC(?:OUNT)?$", RegexOption.IGNORE_CASE)
 
     private val rxTrailingPhone    = Regex("\\s+(?:\\+?254|0)?[0-9*]{7,13}$")
     private val rxMultiSpace       = Regex("\\s+")
@@ -109,7 +121,9 @@ object SmsParser {
 
     private fun cleanPartyName(raw: String): String {
         return raw
+            .replace(rxLeadingPhone, "")
             .replace(rxTrailingPhone, "")
+            .replace(rxTrailingAccLabel, "")
             .replace(rxMultiSpace, " ")
             .trim(' ', '.', ',', ':', '-', ';')
             .ifBlank { raw.replace(rxMultiSpace, " ").trim() }
@@ -247,7 +261,13 @@ object SmsParser {
         return parseAmount(raw)
     }
 
-    private fun isNoiseOrNonTransaction(lower: String): String? {
+    private fun isNoiseOrNonTransaction(lower: String, senderAddress: String? = null): String? {
+        val upperSender = (senderAddress ?: "").uppercase().trim()
+        if (upperSender.contains("OFAMOTO") || upperSender.contains("PROMO")) return "Promotional"
+        // Ignore personal phone numbers spamming data bundle ads
+        if (Regex("^\\+?254\\d{9}$").matches(upperSender) && (lower.contains("bundle") || lower.contains("okoa") || lower.contains("gb "))) {
+            return "Promotional"
+        }
         return when {
             lower.contains("otp") || lower.contains("one-time") || lower.contains("one time password") ||
                 lower.contains("verification code") || lower.contains("security code") ||
@@ -257,6 +277,12 @@ object SmsParser {
                 lower.contains("unable to process") -> "Failed / Declined"
             lower.contains("promotional") || lower.contains("apply now") ||
                 lower.contains("you qualify for") || lower.contains("loan limit is") ||
+                lower.contains("are now free") || lower.contains("are free,") || lower.contains("are free.") ||
+                lower.contains("pata more") || lower.contains("pata affordable") ||
+                lower.contains("save more when you") || lower.contains("night bundle") ||
+                lower.contains("valid 3hrs") || lower.contains("valid till midnight") ||
+                Regex("=\\s*\\d+\\s*mins", RegexOption.IGNORE_CASE).containsMatchIn(lower) ||
+                Regex("mb\\s*@\\s*(?:sh|ksh)", RegexOption.IGNORE_CASE).containsMatchIn(lower) ||
                 (lower.contains("offer") && lower.contains("save")) -> "Promotional"
             else -> null
         }
@@ -298,7 +324,7 @@ object SmsParser {
         if (source == null && !hasCurrency) return null
 
         val lower = text.lowercase()
-        isNoiseOrNonTransaction(lower)?.let { return it }
+        isNoiseOrNonTransaction(lower, senderAddress)?.let { return it }
 
         if (!hasCurrency && !rxAmountOf.containsMatchIn(text)) return "No amount detected"
         if (!rxStrongCredit.containsMatchIn(text) && !rxStrongDebit.containsMatchIn(text)) {
@@ -504,7 +530,7 @@ object SmsParser {
         smsTimestamp: Long?
     ): Transaction? {
         val lower = text.lowercase()
-        if (isNoiseOrNonTransaction(lower) != null) return null
+        if (isNoiseOrNonTransaction(lower, senderAddress) != null) return null
 
         // Extract balance & fee FIRST so we can strip them before searching for the transaction amount
         val balanceMatch = rxSafeBalance.find(text) ?: rxSafeBalanceNoCur.find(text)
@@ -517,7 +543,15 @@ object SmsParser {
         if (balanceMatch != null) amountSearchText = amountSearchText.replace(balanceMatch.value, " ")
         if (feeMatch != null) amountSearchText = amountSearchText.replace(feeMatch.value, " ")
 
-        val amountRaw = rxAmountOf.find(amountSearchText)?.groupValues?.get(1)
+        val imTransferMatch = rxImBankToMpesa.find(text)
+        val equityCreditedToMatch = rxEquityCreditedTo.find(text)
+        val txnToReceivedMatch = rxTxnToReceived.find(text)
+        val depositedToMerchantMatch = rxDepositedToParty.find(text)
+        val paidToAccMatch = rxPaidToWithAcc.find(text)
+        val receivedFromAccMatch = rxReceivedFromAcc.find(text)
+
+        val amountRaw = imTransferMatch?.groupValues?.get(1)
+            ?: rxAmountOf.find(amountSearchText)?.groupValues?.get(1)
             ?: rxCurrencyBefore.find(amountSearchText)?.groupValues?.get(1)
             ?: rxCurrencyAfter.find(amountSearchText)?.groupValues?.get(1)
             ?: return null
@@ -525,40 +559,54 @@ object SmsParser {
         val amount = parseAmount(amountRaw)
         if (amount <= 0.0) return null
 
-        // Determine CREDIT vs DEBIT accurately by comparing earliest strong verb position
-        val creditMatch = rxStrongCredit.find(text)
-        val debitMatch = rxStrongDebit.find(text)
-
+        // Determine CREDIT vs DEBIT accurately:
+        // 1. Explicit outgoing Kenyan bank patterns FIRST:
+        //    - I&M: "Bank to M-PESA transfer of KES 16,100.00 to 0711... - Nicky ... successfully processed" -> DEBIT
+        //    - Equity: "Your transaction of Kshs. 3000.0 has been credited to 0711... Nicky" -> DEBIT (sent OUT of Equity!)
+        //    - NBK/Merchant receipt: "Your transaction of Ksh. 50.00 to FRANCIS ... has been received" -> DEBIT
+        //    - Boresha receipt: "KES 150.00 has been deposited to BRC CHEMIST" -> DEBIT
         val type: TransactionType = when {
-            creditMatch != null && debitMatch == null -> TransactionType.CREDIT
-            debitMatch != null && creditMatch == null -> TransactionType.DEBIT
-            creditMatch != null && debitMatch != null -> {
-                // Whichever strong direction verb appears first in the SMS governs the transaction
-                // e.g. "credited KES 5,000 via M-Pesa transfer" -> CREDIT
-                // e.g. "debited KES 5,000 and credited to ..." -> DEBIT
-                if (creditMatch.range.first < debitMatch.range.first) TransactionType.CREDIT
-                else TransactionType.DEBIT
+            imTransferMatch != null -> TransactionType.DEBIT
+            equityCreditedToMatch != null && !lower.contains("credited to your") -> TransactionType.DEBIT
+            txnToReceivedMatch != null -> TransactionType.DEBIT
+            depositedToMerchantMatch != null && !lower.contains("in favor of") && !lower.contains("in favour of") -> TransactionType.DEBIT
+            else -> {
+                val creditMatch = rxStrongCredit.find(text)
+                val debitMatch = rxStrongDebit.find(text)
+                when {
+                    creditMatch != null && debitMatch == null -> TransactionType.CREDIT
+                    debitMatch != null && creditMatch == null -> TransactionType.DEBIT
+                    creditMatch != null && debitMatch != null -> {
+                        if (creditMatch.range.first < debitMatch.range.first) TransactionType.CREDIT
+                        else TransactionType.DEBIT
+                    }
+                    lower.contains("transfer") || lower.contains("transaction") -> {
+                        if (lower.contains("from ") && !lower.contains("to ")) TransactionType.CREDIT
+                        else if (lower.contains("to ") || lower.contains("at ")) TransactionType.DEBIT
+                        else return null
+                    }
+                    else -> return null
+                }
             }
-            // Fallback for wording like "Your transaction of KES 5,000 to JOHN DOE was successful"
-            lower.contains("transfer") || lower.contains("transaction") -> {
-                if (lower.contains("from ") && !lower.contains("to ")) TransactionType.CREDIT
-                else if (lower.contains("to ") || lower.contains("at ")) TransactionType.DEBIT
-                else return null
-            }
-            else -> return null
         }
 
         val reference = rxBankRef.find(text)?.groupValues?.get(1)?.trim()
         val date = extractGenericDate(text, smsTimestamp)
 
-        // Extract counterparty / merchant cleanly
+        // Extract counterparty / merchant cleanly (specific bank patterns BEFORE generic "to"/"from")
         val rawParty = (
-            if (type == TransactionType.CREDIT) {
-                rxInFavorOf.find(text)?.groupValues?.get(1)
-                    ?: rxCreditParty.find(text)?.groupValues?.get(1)
-            } else {
-                rxDebitParty.find(text)?.groupValues?.get(1)
-            }
+            imTransferMatch?.groupValues?.get(2)
+                ?: equityCreditedToMatch?.groupValues?.get(1)
+                ?: txnToReceivedMatch?.groupValues?.get(1)
+                ?: depositedToMerchantMatch?.groupValues?.get(1)
+                ?: paidToAccMatch?.groupValues?.get(1)
+                ?: receivedFromAccMatch?.groupValues?.get(1)
+                ?: if (type == TransactionType.CREDIT) {
+                    rxInFavorOf.find(text)?.groupValues?.get(1)
+                        ?: rxCreditParty.find(text)?.groupValues?.get(1)
+                } else {
+                    rxDebitParty.find(text)?.groupValues?.get(1)
+                }
         )?.let { cleanPartyName(it) }
             ?.takeIf { candidate ->
                 candidate.length in 2..45 &&

@@ -33,19 +33,71 @@ data class PartyLedgerSummary(
  */
 object PartyLedgerEngine {
 
-    private val SELF_BANK_KEYWORDS = listOf(
-        "equity", "i&m", "i & m", "imbank", "i and m",
-        "kcb", "co-op", "coop", "cooperative", "ncba", "loop",
-        "absa", "stanbic", "dtb", "diamond trust", "family bank",
-        "standard chartered", "stanchart", "cba", "sidian", "hf group",
-        "m-shwari", "mshwari", "kcb m-pesa", "kcb mpesa", "fuliza",
-        "ziidi", "mali", "hustler", "lock savings", "pesalink",
-        "sacco", "mmf", "money market", "bank"
+    // Genuine self-bank/wallet targets (deliberately excludes merchant tills like "Lipa Na Kcb", "Boresha Sacco", "Cooperative Collection")
+    private val SELF_BANK_EXACT_OR_PHRASE = listOf(
+        "equity paybill", "equity bank", "equity account", "equitel",
+        "i&m bank", "i & m bank", "imbank", "iandmbank",
+        "kcb m-pesa", "kcb mpesa", "kcb bank",
+        "co-op bank", "coop bank", "mco-op",
+        "ncba", "absa bank", "stanbic bank", "dtb bank", "family bank",
+        "m-shwari", "mshwari", "fuliza", "ziidi", "mali", "hustler fund",
+        "lock savings", "pesalink", "money market"
+    )
+
+    private val MERCHANT_TILL_INDICATORS = listOf(
+        "lipa na ", "collection", " via ", "chemist", "pharmacy", "supermarket",
+        "enterprise", "shop", "stores", "hotel", "cafe", "restaurant", "sacco",
+        "malimali", "hardware", "clinic", "hospital", "salon", "barber"
     )
 
     fun isLikelySelfBank(partyName: String): Boolean {
-        val lower = partyName.lowercase()
-        return SELF_BANK_KEYWORDS.any { kw -> lower.contains(kw) }
+        val lower = partyName.lowercase().trim()
+        if (MERCHANT_TILL_INDICATORS.any { lower.contains(it) }) return false
+        if (lower == "equity" || lower == "i&m" || lower == "kcb") return true
+        return SELF_BANK_EXACT_OR_PHRASE.any { kw -> lower.contains(kw) }
+    }
+
+    data class BankSourceSummary(
+        val source: String,
+        val displayName: String,
+        val totalIn: Double,
+        val totalOut: Double,
+        val totalFees: Double,
+        val txCount: Int
+    )
+
+    /**
+     * Aggregates direct bank SMS activity per bank source (I&M Bank, Equity, KCB, Co-op, etc.)
+     * so every detected bank ALWAYS appears in "My Banks" even when outgoing transfers went to people.
+     */
+    fun buildBankSourceSummaries(transactions: List<TransactionEntity>): List<BankSourceSummary> {
+        val bankSources = setOf("IM_BANK", "EQUITY", "KCB", "COOP", "NCBA", "ABSA", "STANBIC", "DTB", "FAMILY_BANK", "AIRTEL_MONEY")
+        val names = mapOf(
+            "IM_BANK" to "I&M Bank",
+            "EQUITY" to "Equity Bank",
+            "KCB" to "KCB Bank",
+            "COOP" to "Co-op Bank",
+            "NCBA" to "NCBA / Loop",
+            "ABSA" to "Absa Bank",
+            "STANBIC" to "Stanbic Bank",
+            "DTB" to "DTB Bank",
+            "FAMILY_BANK" to "Family Bank",
+            "AIRTEL_MONEY" to "Airtel Money"
+        )
+        return transactions
+            .filter { it.source in bankSources }
+            .groupBy { it.source }
+            .map { (src, list) ->
+                BankSourceSummary(
+                    source = src,
+                    displayName = names[src] ?: src,
+                    totalIn = list.filter { it.type == "CREDIT" }.sumOf { it.amount },
+                    totalOut = list.filter { it.type == "DEBIT" }.sumOf { it.amount },
+                    totalFees = list.sumOf { it.fee },
+                    txCount = list.size
+                )
+            }
+            .sortedByDescending { it.txCount }
     }
 
     fun extractRawPartyName(tx: TransactionEntity): String? {
