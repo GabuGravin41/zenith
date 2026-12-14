@@ -184,4 +184,28 @@ class SmsParserTest {
         assertEquals("UL5HU4HFHV", tx.reference)
         assertEquals("DALTON OMONDI OPONDO", tx.partyName)
     }
+
+    @Test
+    fun parsesIandmBankSenderAndGenericCredit() {
+        val sms = "Your account was credited KES 3,000.00 on 14/12/2026. Available balance is KES 15,000.00. Ref: IM123456"
+        val tx = SmsParser.parseSingleSms(sms, "IANDMBANK", null)
+        assertNotNull(tx)
+        assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, tx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, tx.type)
+        assertEquals(3000.0, tx.amount, 0.01)
+        assertEquals(15000.0, tx.balance!!, 0.01)
+    }
+
+    @Test
+    fun parsesDearCustomerSmsWithoutBankName() {
+        val debitSms = "Dear Customer, account 0123***456 has been debited KES 1,750.00 via POS on 14/12/2026. Available balance is KES 8,250.00. Reference: BK765432"
+        val debitTx = SmsParser.parseSingleSms(debitSms, "UNKNOWN123", null)
+        assertNotNull(debitTx)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, debitTx!!.type)
+        assertEquals(1750.0, debitTx.amount, 0.01)
+        assertEquals(8250.0, debitTx.balance!!, 0.01)
+
+        val otpSms = "Dear Customer, your OTP is 123456. It expires in 5 minutes."
+        assertNull(SmsParser.parseSingleSms(otpSms, "UNKNOWN123", null))
+    }
 }

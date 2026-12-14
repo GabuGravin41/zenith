@@ -149,13 +149,13 @@ object SmsParser {
                 parseMpesa(text, smsTimestamp)
             }
             // I&M Bank Kenya (I&M, I & M, IMBANK, OTG)
-            upperSender.contains("I&M") || upperSender.contains("I & M") || upperSender.contains("IMBANK") || upperSender == "OTG" ||
+            upperSender.contains("I&M") || upperSender.contains("I & M") || upperSender.contains("IMBANK") || upperSender == "IANDMBANK" || upperSender == "OTG" ||
                     upperText.contains("I&M") || upperText.contains("I & M") || upperText.contains("I AND M") || upperText.contains("IMBANK") -> {
-                parseImBank(text, smsTimestamp)
+                parseImBank(text, smsTimestamp) ?: parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
             // Equity Bank
             upperSender.contains("EQUITY") || upperSender.contains("EQUITEL") || upperText.contains("EQUITY") || upperText.contains("EQUITEL") -> {
-                parseEquity(text, smsTimestamp)
+                parseEquity(text, smsTimestamp) ?: parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
             // KCB Bank / Vooma
             upperSender.contains("KCB") || upperSender.contains("VOOMA") || upperText.contains("KCB") || upperText.contains("VOOMA") -> {
@@ -196,11 +196,12 @@ object SmsParser {
                     upperText.contains("SIDIAN") || upperText.contains("HF GROUP") -> {
                 parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
-            // Generic Bank / Financial SMS pattern fallback
-            upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFERRED") ||
-                    upperText.contains("HAS BEEN DEBITED") || upperText.contains("HAS BEEN CREDITED") ||
-                    upperText.contains("PURCHASE") || upperText.contains("WITHDRAWAL") ||
-                    upperText.contains("AVAILABLE BALANCE") || upperText.contains("ACCOUNT BALANCE") -> {
+            // Generic Bank / Financial SMS fallback: sender and bank name are not required
+            (upperText.contains("KES") || upperText.contains("KSH") || upperText.contains("USD") || upperText.contains("EUR")) &&
+                    (upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFER") ||
+                    upperText.contains("PAYMENT") || upperText.contains("PURCHASE") || upperText.contains("WITHDRAW") ||
+                    upperText.contains("DEPOSIT") || upperText.contains("RECEIVED") || upperText.contains("REVERSAL") ||
+                    upperText.contains("TRANSACTION") || upperText.contains("ACCOUNT BALANCE") || upperText.contains("AVAILABLE BALANCE")) -> {
                 parseGenericFinancialSms(text, senderAddress, smsTimestamp)
             }
             else -> null
@@ -702,14 +703,14 @@ object SmsParser {
         if (amount <= 0.0) return null
 
         val lower = text.lowercase()
-        val isCredit = lower.contains("credited") || lower.contains("credit of") ||
-                lower.contains("received") || lower.contains("deposited") || lower.contains("reversal") ||
-                lower.contains("incoming") || lower.contains("cr ")
-        val isDebit = lower.contains("debited") || lower.contains("debit of") ||
-                lower.contains("withdrawn") || lower.contains("transferred") ||
-                lower.contains("paid") || lower.contains("sent") ||
-                lower.contains("purchase") || lower.contains("used for") || lower.contains("spent") ||
-                lower.contains("pos") || lower.contains("atm") || lower.contains("withdrawal") || lower.contains("dr ")
+        val isCredit = lower.contains("credited") || lower.contains("credit") || lower.contains("received") ||
+                lower.contains("deposited") || lower.contains("deposit") || lower.contains("reversal") ||
+                lower.contains("refund") || lower.contains("in favor of") || lower.contains("cr ")
+        val isDebit = lower.contains("debited") || lower.contains("debit") || lower.contains("paid") ||
+                lower.contains("sent") || lower.contains("withdrawn") || lower.contains("withdrawal") ||
+                lower.contains("transferred") || lower.contains("transfer") || lower.contains("purchase") ||
+                lower.contains("spent") || lower.contains("used at") || lower.contains("pos") ||
+                lower.contains("atm") || lower.contains("dr ")
 
         if (!isDebit && !isCredit) return null
 
@@ -801,26 +802,32 @@ object SmsParser {
     }
 
     private fun parseGenericFinancialSms(text: String, sender: String?, smsTimestamp: Long? = null): Transaction? {
-        val amountMatch = Regex("(?:debited|credited|paid|sent|received|withdrawn|transferred|purchase|amount)\\s+(?:with|of|by)?\\s*(?:KES|Ksh|USD|EUR)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
-            ?: Regex("(?:KES|Ksh|USD|EUR)\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val lower = text.lowercase()
+        if (lower.contains("otp") || lower.contains("one-time password") || lower.contains("insufficient") ||
+            lower.contains("failed") || lower.contains("unsuccessful") || lower.contains("promotional") ||
+            (lower.contains("offer") && lower.contains("save"))) return null
+
+        val amountMatch = Regex("(?:KES|Ksh|KSH|USD|EUR)[.]?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+            ?: Regex("(?:amount|sum)\\s+(?:of\\s+)?([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
             ?: return null
         val amount = parseAmount(amountMatch.groupValues[1])
         if (amount <= 0.0) return null
 
-        val lower = text.lowercase()
-        val isCredit = lower.contains("credited") || lower.contains("received") ||
-                lower.contains("deposited") || lower.contains("reversal") || lower.contains("cr ")
-        val isDebit = lower.contains("debited") || lower.contains("paid") ||
-                lower.contains("sent") || lower.contains("withdrawn") ||
-                lower.contains("transferred") || lower.contains("purchase") ||
-                lower.contains("pos") || lower.contains("atm") || lower.contains("dr ")
+        val isCredit = lower.contains("credited") || lower.contains("credit") || lower.contains("received") ||
+                lower.contains("deposited") || lower.contains("deposit") || lower.contains("reversal") ||
+                lower.contains("refund") || lower.contains("in favor of") || lower.contains("cr ")
+        val isDebit = lower.contains("debited") || lower.contains("debit") || lower.contains("paid") ||
+                lower.contains("sent") || lower.contains("withdrawn") || lower.contains("withdrawal") ||
+                lower.contains("transferred") || lower.contains("transfer") || lower.contains("purchase") ||
+                lower.contains("spent") || lower.contains("used at") || lower.contains("pos") ||
+                lower.contains("atm") || lower.contains("dr ")
         if (!isDebit && !isCredit) return null
 
         val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
         val upperSender = (sender ?: "").uppercase()
         val upperText = text.uppercase()
         val source = when {
-            upperSender.contains("I&M") || upperSender.contains("IMBANK") || upperSender == "OTG" || upperText.contains("I&M BANK") -> TransactionSource.IM_BANK
+            upperSender.contains("I&M") || upperSender.contains("IMBANK") || upperSender == "IANDMBANK" || upperSender == "OTG" || upperText.contains("I&M BANK") -> TransactionSource.IM_BANK
             upperSender.contains("DTB") || upperText.contains("DIAMOND TRUST") || upperText.contains("DTB") -> TransactionSource.DTB
             upperSender.contains("FAMILY") || upperSender.contains("FAMILY BANK") || upperText.contains("FAMILY BANK") -> TransactionSource.FAMILY_BANK
             upperSender.contains("EQUITY") || upperText.contains("EQUITY") -> TransactionSource.EQUITY
