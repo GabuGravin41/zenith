@@ -4,14 +4,24 @@ import com.zenith.data.local.PartyOverrideEntity
 import com.zenith.data.local.TransactionEntity
 import kotlin.math.abs
 
+enum class PartyRelationshipTag(val label: String, val colorHex: Long) {
+    DEBT("Debt / Personal", 0xFF10B981),       // Green / Red based on direction
+    SELF_BANK("My Own Bank", 0xFF3B82F6),      // Blue
+    SALARY("Salary / Stipend", 0xFF8B5CF6),    // Purple
+    GIFT("Gift / Support", 0xFFF59E0B),        // Amber
+    SETTLED("Repaid / Settled", 0xFF06B6D4)    // Cyan / Teal
+}
+
 data class PartyLedgerSummary(
     val name: String,
     val sent: Double,
     val received: Double,
     val totalFees: Double,
-    val net: Double,               // positive = they owe you (or net moved into bank), negative = you owe them
+    val cashAdjustment: Double,    // + = cash you gave them, - = cash they gave you
+    val net: Double,               // (sent + cashAdjustment) - received, flipped if overridden
     val sentCount: Int,
     val receivedCount: Int,
+    val relationshipTag: PartyRelationshipTag,
     val isSelfAccount: Boolean,
     val isFlipped: Boolean,
     val isDismissed: Boolean,
@@ -19,9 +29,7 @@ data class PartyLedgerSummary(
 )
 
 /**
- * Pure algorithmic party & self-bank ledger engine (zero AI, offline-first).
- * Separates personal/business debts from transfers to/from your own bank accounts,
- * while tracking every shilling and transaction fee.
+ * Pure algorithmic party, salary, gift & self-bank ledger engine (zero AI, offline-first).
  */
 object PartyLedgerEngine {
 
@@ -55,6 +63,21 @@ object PartyLedgerEngine {
             desc.startsWith("KCB: ", ignoreCase = true) -> desc.removePrefix("KCB: ").trim()
             else -> null
         }?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveTag(canonical: String, override: PartyOverrideEntity?): PartyRelationshipTag {
+        val rawTag = override?.relationshipTag
+        if (!rawTag.isNullOrBlank() && rawTag != "AUTO") {
+            return try {
+                PartyRelationshipTag.valueOf(rawTag)
+            } catch (_: Exception) {
+                PartyRelationshipTag.DEBT
+            }
+        }
+        // Backward compatibility with legacy isSelfAccount boolean
+        if (override?.isSelfAccount == true) return PartyRelationshipTag.SELF_BANK
+        if (override?.isSelfAccount == false) return PartyRelationshipTag.DEBT
+        return if (isLikelySelfBank(canonical)) PartyRelationshipTag.SELF_BANK else PartyRelationshipTag.DEBT
     }
 
     fun buildLedgers(
@@ -97,20 +120,27 @@ object PartyLedgerEngine {
             val override = overrideMap[canonical]
             val isFlipped = override?.isFlipped == true
             val isDismissed = override?.isDismissed == true
-            val isSelfAccount = override?.isSelfAccount ?: isLikelySelfBank(canonical)
+            val cashAdj = override?.cashAdjustment ?: 0.0
+            val tag = resolveTag(canonical, override)
 
-            val rawNet = sent - received
-            val effectiveNet = if (isFlipped) -rawNet else rawNet
+            val rawNet = (sent + cashAdj) - received
+            val effectiveNet = when {
+                tag == PartyRelationshipTag.SETTLED -> 0.0
+                isFlipped -> -rawNet
+                else -> rawNet
+            }
 
             PartyLedgerSummary(
                 name = canonical,
                 sent = sent,
                 received = received,
                 totalFees = totalFees,
+                cashAdjustment = cashAdj,
                 net = effectiveNet,
                 sentCount = sentCount,
                 receivedCount = receivedCount,
-                isSelfAccount = isSelfAccount,
+                relationshipTag = tag,
+                isSelfAccount = (tag == PartyRelationshipTag.SELF_BANK),
                 isFlipped = isFlipped,
                 isDismissed = isDismissed,
                 transactions = allTx

@@ -3,13 +3,23 @@ package com.zenith.data.local
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Semantic relationship tags for parties in the Ledger & Analytics:
+ * - AUTO:      auto-detect (banks -> SELF_BANK, everyone else -> DEBT)
+ * - DEBT:      personal/business back-and-forth (Green/Red net debt)
+ * - SELF_BANK: your own bank/wallet account (Blue — excluded from debts & spending)
+ * - SALARY:    salary / stipend / earned income (Purple — never shown as "you owe them")
+ * - GIFT:      family support / gift / non-debt (Amber — tracked without debt pressure)
+ * - SETTLED:   manually marked settled / paid off (Teal)
+ */
 @Entity(tableName = "party_overrides")
 data class PartyOverrideEntity(
     @PrimaryKey val partyName: String,
     val isDismissed: Boolean = false,
     val isFlipped: Boolean = false,
-    // null = auto-detect, true = user marked as My Bank / Self-Transfer, false = user marked as Person/External
-    val isSelfAccount: Boolean? = null
+    val isSelfAccount: Boolean? = null,
+    val relationshipTag: String = "AUTO",
+    val cashAdjustment: Double = 0.0
 )
 
 @Dao

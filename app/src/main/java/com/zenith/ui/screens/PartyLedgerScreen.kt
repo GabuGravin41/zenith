@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zenith.domain.PartyLedgerEngine
 import com.zenith.domain.PartyLedgerSummary
+import com.zenith.domain.PartyRelationshipTag
 import com.zenith.ui.MainViewModel
 import java.text.SimpleDateFormat
 import java.util.*
@@ -43,7 +44,9 @@ fun PartyLedgerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedParty by remember { mutableStateOf<String?>(null) }
     var showHiddenDialog by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableStateOf(0) } // 0 = People & Debts, 1 = My Banks (Self-Transfers)
+    var tagTargetEntry by remember { mutableStateOf<PartyLedgerSummary?>(null) }
+    // 0 = Debts (Personal), 1 = Income / Gifts / Settled, 2 = My Banks (Self-Transfers)
+    var selectedTab by remember { mutableStateOf(0) }
 
     val timelineOptions = listOf("3M", "6M", "1Y", "All")
     var selectedTimeline by remember { mutableStateOf("All") }
@@ -67,14 +70,27 @@ fun PartyLedgerScreen(
         partyOverrides.filter { it.isDismissed }.map { it.partyName }.sorted()
     }
 
-    val peopleLedgers = remember(allLedgers) {
-        allLedgers.filter { !it.isDismissed && !it.isSelfAccount }
+    val debtLedgers = remember(allLedgers) {
+        allLedgers.filter { !it.isDismissed && it.relationshipTag == PartyRelationshipTag.DEBT }
+    }
+    val nonDebtLedgers = remember(allLedgers) {
+        allLedgers.filter {
+            !it.isDismissed && it.relationshipTag in setOf(
+                PartyRelationshipTag.SALARY,
+                PartyRelationshipTag.GIFT,
+                PartyRelationshipTag.SETTLED
+            )
+        }
     }
     val bankLedgers = remember(allLedgers) {
-        allLedgers.filter { !it.isDismissed && it.isSelfAccount }
+        allLedgers.filter { !it.isDismissed && it.relationshipTag == PartyRelationshipTag.SELF_BANK }
     }
 
-    val activeSourceList = if (selectedTab == 0) peopleLedgers else bankLedgers
+    val activeSourceList = when (selectedTab) {
+        0 -> debtLedgers
+        1 -> nonDebtLedgers
+        else -> bankLedgers
+    }
     val displayList = remember(activeSourceList, searchQuery) {
         if (searchQuery.isBlank()) activeSourceList
         else activeSourceList.filter { it.name.contains(searchQuery, ignoreCase = true) }
@@ -82,6 +98,46 @@ fun PartyLedgerScreen(
 
     fun fmt(amount: Double): String =
         if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", amount)}"
+
+    // ── Tag Selector Dialog ──
+    tagTargetEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { tagTargetEntry = null },
+            title = { Text("Tag ${target.name}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PartyRelationshipTag.values().forEach { tag ->
+                        val isSelected = tag == target.relationshipTag
+                        val tagColor = Color(tag.colorHex)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    viewModel.setPartyRelationshipTag(target.name, tag)
+                                    tagTargetEntry = null
+                                    selectedParty = null
+                                },
+                            color = if (isSelected) tagColor.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(tagColor))
+                                Spacer(Modifier.width(12.dp))
+                                Text(tag.label, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                if (isSelected) Icon(Icons.Default.Check, contentDescription = null, tint = tagColor)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { tagTargetEntry = null }) { Text("Close") } }
+        )
+    }
 
     if (showHiddenDialog) {
         AlertDialog(
@@ -98,23 +154,14 @@ fun PartyLedgerScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    hiddenName,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                TextButton(onClick = { viewModel.restoreParty(hiddenName) }) {
-                                    Text("Restore")
-                                }
+                                Text(hiddenName, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { viewModel.restoreParty(hiddenName) }) { Text("Restore") }
                             }
                         }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showHiddenDialog = false }) { Text("Done") }
-            }
+            confirmButton = { TextButton(onClick = { showHiddenDialog = false }) { Text("Done") } }
         )
     }
 
@@ -152,7 +199,7 @@ fun PartyLedgerScreen(
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 16.dp)
         ) {
-            // ── Segmented Tabs: People vs My Banks (Self-Transfers) ──
+            // ── 3 Tabs: Debts / Salary & Gifts / My Banks ──
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -163,12 +210,17 @@ fun PartyLedgerScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0; selectedParty = null },
-                    text = { Text("People (${peopleLedgers.size})", fontWeight = FontWeight.Bold) }
+                    text = { Text("Debts (${debtLedgers.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1; selectedParty = null },
-                    text = { Text("My Banks (${bankLedgers.size})", fontWeight = FontWeight.Bold) }
+                    text = { Text("Income/Gifts (${nonDebtLedgers.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1) }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2; selectedParty = null },
+                    text = { Text("My Banks (${bankLedgers.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
                 )
             }
 
@@ -177,7 +229,15 @@ fun PartyLedgerScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text(if (selectedTab == 0) "Search person or business..." else "Search your bank or wallet...") },
+                label = {
+                    Text(
+                        when (selectedTab) {
+                            0 -> "Search person or business..."
+                            1 -> "Search salary, gift, or settled..."
+                            else -> "Search your bank or wallet..."
+                        }
+                    )
+                },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -222,8 +282,11 @@ fun PartyLedgerScreen(
             if (displayList.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        if (selectedTab == 0) "No person transactions in this period."
-                        else "No self-bank transfers detected yet. Tap any entry in People and choose 'Mark as My Bank'.",
+                        when (selectedTab) {
+                            0 -> "No personal/debt entries in this period."
+                            1 -> "No tagged Salary, Gift, or Settled entries yet. Tap any entry in Debts → Tag to classify salaries, stipends, or gifts."
+                            else -> "No self-bank transfers detected yet. Tap any entry → Tag → My Own Bank."
+                        },
                         color = Color.Gray,
                         modifier = Modifier.padding(24.dp)
                     )
@@ -233,8 +296,8 @@ fun PartyLedgerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    // ── Summary Banner for My Banks (Self-Transfers) ──
-                    if (selectedTab == 1) {
+                    // ── Summary Banner for My Banks ──
+                    if (selectedTab == 2) {
                         item(key = "self_bank_summary") {
                             val totalToBanks = bankLedgers.sumOf { it.sent }
                             val totalFromBanks = bankLedgers.sumOf { it.received }
@@ -249,21 +312,12 @@ fun PartyLedgerScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(
-                                            Brush.linearGradient(listOf(Color(0xFF1E3A8A), Color(0xFF0F172A)))
-                                        )
+                                        .background(Brush.linearGradient(listOf(Color(0xFF1E3A8A), Color(0xFF0F172A))))
                                         .padding(18.dp)
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text(
-                                            "Own-Bank Transfer Summary",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = Color.White.copy(alpha = 0.75f)
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
+                                        Text("Own-Bank Transfer Summary", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.75f))
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Column {
                                                 Text("Moved To Banks", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
                                                 Text(fmt(totalToBanks), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA))
@@ -274,10 +328,7 @@ fun PartyLedgerScreen(
                                             }
                                         }
                                         HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Column {
                                                 Text("Net Retained in Banks", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.6f))
                                                 Text(fmt(netInBanks), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = Color.White)
@@ -298,16 +349,11 @@ fun PartyLedgerScreen(
                             entry = entry,
                             isExpanded = selectedParty == entry.name,
                             isPrivacyMode = isPrivacyMode,
-                            onToggleExpand = {
-                                selectedParty = if (selectedParty == entry.name) null else entry.name
-                            },
+                            onToggleExpand = { selectedParty = if (selectedParty == entry.name) null else entry.name },
                             onOpenStatement = { onOpenStatement(entry.name) },
                             onNavigateToDetail = onNavigateToDetail,
                             onFlip = { viewModel.toggleFlipParty(entry.name, entry.isFlipped) },
-                            onToggleSelfBank = {
-                                viewModel.setPartySelfAccount(entry.name, !entry.isSelfAccount)
-                                selectedParty = null
-                            },
+                            onOpenTagPicker = { tagTargetEntry = entry },
                             onRemove = {
                                 viewModel.dismissParty(entry.name)
                                 selectedParty = null
@@ -330,15 +376,49 @@ private fun PartyLedgerCard(
     onOpenStatement: () -> Unit,
     onNavigateToDetail: (String) -> Unit,
     onFlip: () -> Unit,
-    onToggleSelfBank: () -> Unit,
+    onOpenTagPicker: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val netAbs = abs(entry.net)
-    val accentColor = when {
-        entry.isSelfAccount -> Color(0xFF3B82F6)
-        entry.net > 0 -> Color(0xFF10B981)
-        entry.net < 0 -> Color(0xFFEF4444)
-        else -> Color.Gray
+    val accentColor = when (entry.relationshipTag) {
+        PartyRelationshipTag.SELF_BANK -> Color(0xFF3B82F6) // Blue
+        PartyRelationshipTag.SALARY -> Color(0xFF8B5CF6)    // Purple
+        PartyRelationshipTag.GIFT -> Color(0xFFF59E0B)      // Amber
+        PartyRelationshipTag.SETTLED -> Color(0xFF06B6D4)   // Cyan
+        PartyRelationshipTag.DEBT -> when {
+            entry.net > 0 -> Color(0xFF10B981)              // Green
+            entry.net < 0 -> Color(0xFFEF4444)              // Red
+            else -> Color.Gray
+        }
+    }
+
+    val icon = when (entry.relationshipTag) {
+        PartyRelationshipTag.SELF_BANK -> Icons.Default.AccountBalance
+        PartyRelationshipTag.SALARY -> Icons.Default.Work
+        PartyRelationshipTag.GIFT -> Icons.Default.Favorite
+        PartyRelationshipTag.SETTLED -> Icons.Default.CheckCircle
+        PartyRelationshipTag.DEBT -> when {
+            entry.net > 0 -> Icons.Default.CallMade
+            entry.net < 0 -> Icons.Default.CallReceived
+            else -> Icons.Default.SyncAlt
+        }
+    }
+
+    val statusLabel = when (entry.relationshipTag) {
+        PartyRelationshipTag.SELF_BANK -> if (entry.net >= 0) "My Bank • Net moved in" else "My Bank • Net pulled out"
+        PartyRelationshipTag.SALARY -> "Salary / Stipend (Not a debt)"
+        PartyRelationshipTag.GIFT -> "Gift / Support (Non-debt)"
+        PartyRelationshipTag.SETTLED -> "Repaid / Settled"
+        PartyRelationshipTag.DEBT -> when {
+            entry.net > 0 -> "Owes you • ${entry.transactions.size} txs"
+            entry.net < 0 -> "You owe them • ${entry.transactions.size} txs"
+            else -> "Settled • ${entry.transactions.size} txs"
+        }
+    }
+
+    val headlineValue = when (entry.relationshipTag) {
+        PartyRelationshipTag.SALARY -> entry.received
+        PartyRelationshipTag.SETTLED -> 0.0
+        else -> abs(entry.net)
     }
 
     Card(
@@ -359,27 +439,14 @@ private fun PartyLedgerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Surface(
                         modifier = Modifier.size(42.dp),
                         shape = CircleShape,
                         color = accentColor.copy(alpha = 0.15f)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = when {
-                                    entry.isSelfAccount -> Icons.Default.AccountBalance
-                                    entry.net > 0 -> Icons.Default.CallMade
-                                    entry.net < 0 -> Icons.Default.CallReceived
-                                    else -> Icons.Default.SyncAlt
-                                },
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Icon(imageVector = icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
                         }
                     }
 
@@ -393,13 +460,6 @@ private fun PartyLedgerCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val statusLabel = when {
-                            entry.isSelfAccount && entry.net >= 0 -> "Net moved in • ${entry.transactions.size} txs"
-                            entry.isSelfAccount -> "Net pulled out • ${entry.transactions.size} txs"
-                            entry.net > 0 -> "Owes you • ${entry.transactions.size} txs"
-                            entry.net < 0 -> "You owe them • ${entry.transactions.size} txs"
-                            else -> "Settled • ${entry.transactions.size} txs"
-                        }
                         Text(
                             text = statusLabel,
                             style = MaterialTheme.typography.bodySmall,
@@ -411,7 +471,7 @@ private fun PartyLedgerCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", netAbs)}",
+                        text = if (isPrivacyMode) "••••" else "KES ${String.format("%,.2f", headlineValue)}",
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.titleSmall,
                         color = accentColor
@@ -424,7 +484,7 @@ private fun PartyLedgerCard(
                             fontWeight = FontWeight.SemiBold
                         )
                     } else {
-                        Text("Net Balance", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        Text("${entry.transactions.size} txs", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                     }
                 }
             }
@@ -433,10 +493,7 @@ private fun PartyLedgerCard(
                 Column(modifier = Modifier.padding(top = 14.dp)) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text(
                                 if (entry.isSelfAccount) "Deposited (${entry.sentCount})" else "You Sent (${entry.sentCount})",
@@ -473,7 +530,6 @@ private fun PartyLedgerCard(
 
                     Spacer(Modifier.height(12.dp))
 
-                    // Prominent Full Statement button
                     Button(
                         onClick = onOpenStatement,
                         modifier = Modifier.fillMaxWidth(),
@@ -481,7 +537,7 @@ private fun PartyLedgerCard(
                     ) {
                         Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("View Full Statement (${entry.transactions.size} transactions)")
+                        Text("Full Statement & Date Filter (${entry.transactions.size})")
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -516,27 +572,16 @@ private fun PartyLedgerCard(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = onToggleSelfBank,
+                            onClick = onOpenTagPicker,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            Icon(
-                                if (entry.isSelfAccount) Icons.Default.Person else Icons.Default.AccountBalance,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(15.dp), tint = accentColor)
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (entry.isSelfAccount) "Not My Bank" else "My Bank",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1
-                            )
+                            Text("Tag", style = MaterialTheme.typography.labelSmall)
                         }
                         OutlinedButton(
                             onClick = onFlip,
@@ -546,10 +591,7 @@ private fun PartyLedgerCard(
                         ) {
                             Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (entry.isFlipped) "Un-flip" else "Flip",
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                            Text(if (entry.isFlipped) "Un-flip" else "Flip", style = MaterialTheme.typography.labelSmall)
                         }
                         OutlinedButton(
                             onClick = onRemove,

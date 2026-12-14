@@ -254,4 +254,90 @@ class SmsParserTest {
         assertEquals(3500.0, sentTx.amount, 0.01)
         assertNull("Must not grab USSD *247# as account balance", sentTx.balance)
     }
+
+    @Test
+    fun partyRelationshipTagsAndCashAdjustmentWork() {
+        val txs = listOf(
+            com.zenith.data.local.TransactionEntity(
+                id = "s1", date = 1700000000000L, amount = 80000.0, type = "CREDIT",
+                description = "Received from ACME EMPLOYER", category = "OTHER", source = "IM_BANK",
+                rawText = "", partyName = "ACME EMPLOYER"
+            ),
+            com.zenith.data.local.TransactionEntity(
+                id = "c1", date = 1700001000000L, amount = 5000.0, type = "CREDIT",
+                description = "Received from JOHN FRIEND", category = "TRANSFER", source = "MPESA",
+                rawText = "", partyName = "JOHN FRIEND"
+            )
+        )
+        val overrides = listOf(
+            com.zenith.data.local.PartyOverrideEntity(
+                partyName = "Acme Employer",
+                relationshipTag = com.zenith.domain.PartyRelationshipTag.SALARY.name
+            ),
+            com.zenith.data.local.PartyOverrideEntity(
+                partyName = "John Friend",
+                relationshipTag = com.zenith.domain.PartyRelationshipTag.DEBT.name,
+                cashAdjustment = 5000.0 // User lent John 5,000 in cash earlier
+            )
+        )
+
+        val ledgers = com.zenith.domain.PartyLedgerEngine.buildLedgers(txs, overrides)
+        val employer = ledgers.find { it.name.equals("Acme Employer", ignoreCase = true) }!!
+        val friend = ledgers.find { it.name.equals("John Friend", ignoreCase = true) }!!
+
+        assertEquals(com.zenith.domain.PartyRelationshipTag.SALARY, employer.relationshipTag)
+        assertEquals(80000.0, employer.received, 0.01)
+
+        // Friend sent 5,000 M-Pesa, offset by 5,000 cash given earlier -> net 0.0!
+        assertEquals(0.0, friend.net, 0.01)
+    }
+
+    @Test
+    fun linearRegressionForecastComputesAccurateTrendAndExcludesSelfBanks() {
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.DAY_OF_MONTH, 15)
+        // Build 6 completed months with a clean linear trend: 10k, 12k, 14k, 16k, 18k, 20k (+2k/month)
+        val txs = mutableListOf<com.zenith.data.local.TransactionEntity>()
+        for (i in 0 until 6) {
+            val c = (cal.clone() as Calendar).apply { add(Calendar.MONTH, -(6 - i)) }
+            txs.add(
+                com.zenith.data.local.TransactionEntity(
+                    id = "m-$i",
+                    date = c.timeInMillis,
+                    amount = 10000.0 + i * 2000.0,
+                    type = "DEBIT",
+                    description = "Paid to Naivas",
+                    category = "SHOPPING",
+                    source = "MPESA",
+                    rawText = "",
+                    partyName = "Naivas"
+                )
+            )
+            // Add a huge self-bank transfer that MUST be excluded from spending projection
+            txs.add(
+                com.zenith.data.local.TransactionEntity(
+                    id = "self-$i",
+                    date = c.timeInMillis,
+                    amount = 100000.0,
+                    type = "DEBIT",
+                    description = "Sent to Equity Bank",
+                    category = "TRANSFER",
+                    source = "MPESA",
+                    rawText = "",
+                    partyName = "Equity Bank"
+                )
+            )
+        }
+
+        val forecast = com.zenith.domain.ForecastEngine.computeForecast(
+            transactions = txs,
+            overrides = emptyList(),
+            lookbackMonths = 12,
+            horizonMonths = 6
+        )
+
+        assertTrue("Expected positive spending slope (~+2000/mo), got ${forecast.expenseSlopePerMonth}", forecast.expenseSlopePerMonth > 1000.0)
+        assertTrue("Self-bank transfers should be excluded from avgMonthlyExpense, got ${forecast.avgMonthlyExpense}", forecast.avgMonthlyExpense < 30000.0)
+        assertEquals(6, forecast.projectedPoints.size)
+    }
 }

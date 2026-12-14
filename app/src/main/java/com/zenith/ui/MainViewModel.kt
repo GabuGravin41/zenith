@@ -84,7 +84,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     partyName = partyName,
                     isDismissed = existing?.isDismissed ?: false,
                     isFlipped = !currentlyFlipped,
-                    isSelfAccount = existing?.isSelfAccount
+                    isSelfAccount = existing?.isSelfAccount,
+                    relationshipTag = existing?.relationshipTag ?: "AUTO",
+                    cashAdjustment = existing?.cashAdjustment ?: 0.0
                 )
             )
         }
@@ -98,13 +100,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     partyName = partyName,
                     isDismissed = true,
                     isFlipped = existing?.isFlipped ?: false,
-                    isSelfAccount = existing?.isSelfAccount
+                    isSelfAccount = existing?.isSelfAccount,
+                    relationshipTag = existing?.relationshipTag ?: "AUTO",
+                    cashAdjustment = existing?.cashAdjustment ?: 0.0
                 )
             )
         }
     }
 
     fun setPartySelfAccount(partyName: String, isSelfAccount: Boolean) {
+        setPartyRelationshipTag(
+            partyName,
+            if (isSelfAccount) com.zenith.domain.PartyRelationshipTag.SELF_BANK
+            else com.zenith.domain.PartyRelationshipTag.DEBT
+        )
+    }
+
+    fun setPartyRelationshipTag(partyName: String, tag: com.zenith.domain.PartyRelationshipTag) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = partyOverrides.value.find { it.partyName == partyName }
             db.partyOverrideDao().upsert(
@@ -112,7 +124,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     partyName = partyName,
                     isDismissed = existing?.isDismissed ?: false,
                     isFlipped = existing?.isFlipped ?: false,
-                    isSelfAccount = isSelfAccount
+                    isSelfAccount = (tag == com.zenith.domain.PartyRelationshipTag.SELF_BANK),
+                    relationshipTag = tag.name,
+                    cashAdjustment = existing?.cashAdjustment ?: 0.0
+                )
+            )
+        }
+    }
+
+    fun setPartyCashAdjustment(partyName: String, adjustment: Double) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = partyOverrides.value.find { it.partyName == partyName }
+            db.partyOverrideDao().upsert(
+                PartyOverrideEntity(
+                    partyName = partyName,
+                    isDismissed = existing?.isDismissed ?: false,
+                    isFlipped = existing?.isFlipped ?: false,
+                    isSelfAccount = existing?.isSelfAccount,
+                    relationshipTag = existing?.relationshipTag ?: "AUTO",
+                    cashAdjustment = adjustment
                 )
             )
         }
@@ -121,7 +151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreParty(partyName: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val existing = partyOverrides.value.find { it.partyName == partyName }
-            if (existing != null && (existing.isFlipped || existing.isSelfAccount != null)) {
+            if (existing != null && (existing.isFlipped || existing.isSelfAccount != null || existing.relationshipTag != "AUTO" || existing.cashAdjustment != 0.0)) {
                 db.partyOverrideDao().upsert(existing.copy(isDismissed = false))
             } else {
                 db.partyOverrideDao().delete(partyName)

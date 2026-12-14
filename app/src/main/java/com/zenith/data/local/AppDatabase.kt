@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProviderCategory::class,
         PartyOverrideEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,14 +39,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Purge transactions once so the unified bank parser + source-scoped IDs
-         * (preventing M-Pesa/Equity ref collisions) repopulate cleanly while
-         * preserving party_overrides, provider_categories, and media_filters.
-         */
         private val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("DELETE FROM transactions")
+            }
+        }
+
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE party_overrides ADD COLUMN relationshipTag TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE party_overrides ADD COLUMN cashAdjustment REAL NOT NULL DEFAULT 0.0")
             }
         }
 
@@ -57,7 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "zenith_db"
                 )
-                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

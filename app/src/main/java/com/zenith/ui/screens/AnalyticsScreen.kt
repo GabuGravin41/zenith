@@ -36,6 +36,7 @@ import java.util.*
 @Composable
 fun AnalyticsScreen(viewModel: MainViewModel) {
     val allTransactions by viewModel.transactions.collectAsState()
+    val partyOverrides by viewModel.partyOverrides.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
     val timeHorizonDays by viewModel.timeHorizonDays.collectAsState()
     val pendingReview by viewModel.pendingReviewTransactions.collectAsState()
@@ -221,6 +222,9 @@ fun AnalyticsScreen(viewModel: MainViewModel) {
 
             // ── Dynamic Spending Trend Line ─────────────────────────────────────
             item { TrendLineCard(transactions, timeHorizonDays, isPrivacyMode) }
+
+            // ── Linear Regression Forecast (6M / 1Y / 2Y / 3Y) ─────────────────
+            item { ForecastCard(allTransactions, partyOverrides, isPrivacyMode) }
 
             // ── Top Merchants ────────────────────────────────────────────────────
             item {
@@ -924,6 +928,191 @@ fun SuspiciousCard(suspicious: List<TransactionEntity>, isPrivacyMode: Boolean =
                     Text(tx.amount.masked(isPrivacyMode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
                 }
             }
+        }
+    }
+}
+
+// ── Linear Regression Spending Forecast (6M / 1Y / 2Y / 3Y) ──────────────────
+
+@Composable
+fun ForecastCard(
+    allTransactions: List<TransactionEntity>,
+    partyOverrides: List<com.zenith.data.local.PartyOverrideEntity>,
+    isPrivacyMode: Boolean = false
+) {
+    val lookbackOptions = listOf("6M" to 6, "1Y" to 12, "2Y" to 24, "3Y" to 36)
+    var lookbackMonths by remember { mutableStateOf(12) }
+
+    val forecast = remember(allTransactions, partyOverrides, lookbackMonths) {
+        com.zenith.domain.ForecastEngine.computeForecast(
+            transactions = allTransactions,
+            overrides = partyOverrides,
+            lookbackMonths = lookbackMonths,
+            horizonMonths = 6
+        )
+    }
+
+    if (forecast.historicalPoints.isEmpty()) return
+
+    val allPoints = forecast.historicalPoints + forecast.projectedPoints
+    val maxVal = (allPoints.maxOfOrNull { it.expense } ?: 1.0).coerceAtLeast(1.0).toFloat()
+    val histCount = forecast.historicalPoints.size
+    val isRising = forecast.expenseSlopePerMonth > 100.0
+    val isFalling = forecast.expenseSlopePerMonth < -100.0
+    val trendColor = when {
+        isRising -> Color(0xFFEF4444)
+        isFalling -> Color(0xFF10B981)
+        else -> Color(0xFF3B82F6)
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Spending Projection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Linear regression • ${forecast.confidenceLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.Gray
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = trendColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        when {
+                            isPrivacyMode -> "Trend •••"
+                            isRising -> "+Ksh ${String.format("%,.0f", forecast.expenseSlopePerMonth)}/mo"
+                            isFalling -> "-Ksh ${String.format("%,.0f", kotlin.math.abs(forecast.expenseSlopePerMonth))}/mo"
+                            else -> "Flat trend"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = trendColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Lookback comparison chips (6M / 1Y / 2Y / 3Y)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(lookbackOptions) { (label, months) ->
+                    FilterChip(
+                        selected = lookbackMonths == months,
+                        onClick = { lookbackMonths = months },
+                        label = { Text("Base: $label", style = MaterialTheme.typography.labelSmall) },
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
+            }
+
+            // Dual Historical (solid) + Projected 6-Month (dashed) Canvas Chart
+            Canvas(modifier = Modifier.fillMaxWidth().height(120.dp)) {
+                if (allPoints.size < 2) return@Canvas
+                val stepX = size.width / (allPoints.size - 1)
+
+                val histPath = Path()
+                val histFill = Path()
+                val projPath = Path()
+
+                allPoints.forEachIndexed { idx, pt ->
+                    val x = idx * stepX
+                    val y = size.height - ((pt.expense.toFloat() / maxVal) * (size.height * 0.9f)) - size.height * 0.05f
+
+                    if (idx < histCount) {
+                        if (idx == 0) {
+                            histPath.moveTo(x, y)
+                            histFill.moveTo(x, size.height)
+                            histFill.lineTo(x, y)
+                        } else {
+                            histPath.lineTo(x, y)
+                            histFill.lineTo(x, y)
+                        }
+                        if (idx == histCount - 1) {
+                            histFill.lineTo(x, size.height)
+                            histFill.close()
+                            projPath.moveTo(x, y)
+                        }
+                    } else {
+                        projPath.lineTo(x, y)
+                    }
+                }
+
+                // Shaded forecast zone
+                val splitX = (histCount - 1).coerceAtLeast(0) * stepX
+                drawRect(
+                    color = Color(0xFF8B5CF6).copy(alpha = 0.08f),
+                    topLeft = Offset(splitX, 0f),
+                    size = Size(size.width - splitX, size.height)
+                )
+
+                drawPath(
+                    histFill,
+                    Brush.verticalGradient(listOf(Color(0xFF3B82F6).copy(alpha = 0.30f), Color.Transparent))
+                )
+                drawPath(
+                    histPath,
+                    Color(0xFF3B82F6),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    projPath,
+                    Color(0xFF8B5CF6),
+                    style = Stroke(
+                        width = 3.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                    )
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(allPoints.firstOrNull()?.label ?: "", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text("Now → +6m Forecast", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8B5CF6), fontWeight = FontWeight.SemiBold)
+                Text(allPoints.lastOrNull()?.label ?: "", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+            }
+
+            HorizontalDivider()
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("Avg / Month", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    Text(forecast.avgMonthlyExpense.masked(isPrivacyMode), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Next Month Est.", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    Text(
+                        forecast.nextMonthExpense.masked(isPrivacyMode),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF8B5CF6)
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Next 12m Spend", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                    Text(
+                        forecast.projected12MonthExpense.masked(isPrivacyMode),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = trendColor
+                    )
+                }
+            }
+
+            Text(
+                "Excludes your own-bank transfers. Switch Base (6M/1Y/2Y/3Y) to compare short- vs long-term trends.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.Gray
+            )
         }
     }
 }
