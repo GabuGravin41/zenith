@@ -179,6 +179,21 @@ object SmsParser {
             upperSender.contains("AIRTEL") || upperText.contains("AIRTEL MONEY") -> {
                 parseAirtelMoney(text, smsTimestamp)
             }
+            // DTB / Diamond Trust Bank
+            upperSender.contains("DTB") || upperText.contains("DIAMOND TRUST") || upperText.contains("DTB") -> {
+                parseGenericFinancialSms(text, senderAddress, smsTimestamp)
+            }
+            // Family Bank
+            upperSender.contains("FAMILY") || upperText.contains("FAMILY BANK") -> {
+                parseGenericFinancialSms(text, senderAddress, smsTimestamp)
+            }
+            // Standard Chartered / Stanchart / Sidian / HF
+            upperSender.contains("STANCHART") || upperSender.contains("STANDARD CHARTERED") ||
+                    upperSender.contains("SIDIAN") || upperSender.contains("HF GROUP") ||
+                    upperText.contains("STANDARD CHARTERED") || upperText.contains("STANCHART") ||
+                    upperText.contains("SIDIAN") || upperText.contains("HF GROUP") -> {
+                parseGenericFinancialSms(text, senderAddress, smsTimestamp)
+            }
             // Generic Bank / Financial SMS pattern fallback
             upperText.contains("DEBIT") || upperText.contains("CREDIT") || upperText.contains("TRANSFERRED") -> {
                 parseGenericFinancialSms(text, senderAddress, smsTimestamp)
@@ -712,37 +727,84 @@ object SmsParser {
     }
 
     private fun parseGenericFinancialSms(text: String, sender: String?, smsTimestamp: Long? = null): Transaction? {
-        val amountMatch = Regex("(?:KES|Ksh|USD|EUR)\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val amountMatch = Regex("(?:debited|credited|paid|sent|received|withdrawn|transferred|purchase|amount)\\s+(?:with|of|by)?\\s*(?:KES|Ksh|USD|EUR)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+            ?: Regex("(?:KES|Ksh|USD|EUR)\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
             ?: return null
         val amount = parseAmount(amountMatch.groupValues[1])
         if (amount <= 0.0) return null
 
-        val isDebit = text.contains("debit", ignoreCase = true) || text.contains("paid", ignoreCase = true) || text.contains("sent", ignoreCase = true) || text.contains("withdrawn", ignoreCase = true)
-        val isCredit = text.contains("credit", ignoreCase = true) || text.contains("received", ignoreCase = true) || text.contains("deposited", ignoreCase = true)
-
+        val lower = text.lowercase()
+        val isCredit = lower.contains("credited") || lower.contains("received") ||
+                lower.contains("deposited") || lower.contains("reversal")
+        val isDebit = lower.contains("debited") || lower.contains("paid") ||
+                lower.contains("sent") || lower.contains("withdrawn") ||
+                lower.contains("transferred") || lower.contains("purchase")
         if (!isDebit && !isCredit) return null
 
-        val type = if (isDebit) TransactionType.DEBIT else TransactionType.CREDIT
-        val sourceLabel = sender?.uppercase()?.take(10) ?: "OTHER"
-        val description = "$sourceLabel: Transaction"
+        val type = if (isCredit && !isDebit) TransactionType.CREDIT else TransactionType.DEBIT
+        val upperSender = (sender ?: "").uppercase()
+        val upperText = text.uppercase()
+        val source = when {
+            upperSender.contains("I&M") || upperSender.contains("IMBANK") || upperText.contains("I&M BANK") -> TransactionSource.IM_BANK
+            upperSender.contains("DTB") || upperText.contains("DIAMOND TRUST") || upperText.contains("DTB") -> TransactionSource.DTB
+            upperSender.contains("FAMILY") || upperSender.contains("FAMILY BANK") || upperText.contains("FAMILY BANK") -> TransactionSource.FAMILY_BANK
+            upperSender.contains("EQUITY") || upperText.contains("EQUITY") -> TransactionSource.EQUITY
+            upperSender.contains("KCB") || upperText.contains("KCB") -> TransactionSource.KCB
+            upperSender.contains("COOP") || upperText.contains("CO-OP") -> TransactionSource.COOP
+            upperSender.contains("NCBA") || upperText.contains("NCBA") -> TransactionSource.NCBA
+            upperSender.contains("ABSA") || upperText.contains("ABSA") -> TransactionSource.ABSA
+            upperSender.contains("STANBIC") || upperText.contains("STANBIC") -> TransactionSource.STANBIC
+            upperSender.contains("AIRTEL") || upperText.contains("AIRTEL MONEY") -> TransactionSource.AIRTEL_MONEY
+            else -> TransactionSource.OTHER
+        }
 
-        val balanceMatch = Regex("(?:available|bal(?:ance)?)\\s*(?:is)?\\s*(?:KES|Ksh)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
+        val partyRegex = if (type == TransactionType.DEBIT) {
+            Regex("(?:to|at|merchant|beneficiary)[:\\s]+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\s+bal|\\s+avail|\\.|,|$)", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("(?:from|by)[:\\s]+([A-Za-z0-9\\s,&.'-]+?)(?:\\s+on|\\s+ref|\\s+bal|\\s+avail|\\.|,|$)", RegexOption.IGNORE_CASE)
+        }
+        val rawParty = partyRegex.find(text)?.groupValues?.get(1)?.let { cleanPartyName(it) }
+            ?.takeIf { it.length in 2..45 && !it.equals("your", ignoreCase = true) && !it.equals("account", ignoreCase = true) }
+
+        val sourceLabel = when (source) {
+            TransactionSource.IM_BANK -> "I&M Bank"
+            TransactionSource.DTB -> "DTB"
+            TransactionSource.FAMILY_BANK -> "Family Bank"
+            TransactionSource.EQUITY -> "Equity"
+            TransactionSource.KCB -> "KCB"
+            TransactionSource.COOP -> "Co-op"
+            TransactionSource.NCBA -> "NCBA"
+            TransactionSource.ABSA -> "Absa"
+            TransactionSource.STANBIC -> "Stanbic"
+            TransactionSource.AIRTEL_MONEY -> "Airtel Money"
+            else -> sender?.uppercase()?.take(20)?.ifBlank { "Bank" } ?: "Bank"
+        }
+        val description = when {
+            rawParty != null && type == TransactionType.DEBIT -> "$sourceLabel: $rawParty"
+            rawParty != null -> "$sourceLabel: Received from $rawParty"
+            type == TransactionType.DEBIT -> "$sourceLabel: Debit"
+            else -> "$sourceLabel: Credit"
+        }
+
+        val balanceMatch = Regex("(?:available|bal(?:ance)?)\\s*(?:is|:)?\\s*(?:KES|Ksh|USD|EUR)?\\s*([\\d,]+\\.?\\d*)", RegexOption.IGNORE_CASE).find(text)
         val balance = balanceMatch?.groupValues?.get(1)?.let { parseAmount(it) }
+        val refMatch = Regex("(?:Ref(?:erence)?|Txn\\s*Id|Transaction\\s*Id|Tran\\s*Id):?\\s*([A-Z0-9-]+)", RegexOption.IGNORE_CASE).find(text)
+        val reference = refMatch?.groupValues?.get(1)
         val fee = extractFee(text)
 
         return Transaction(
-            id = generateId(null, text, smsTimestamp),
+            id = generateId(reference, text, smsTimestamp),
             date = extractGenericDate(text, smsTimestamp),
             amount = amount,
             type = type,
             description = description,
             category = FinanceCategories.categorize(description, type),
-            source = TransactionSource.OTHER,
+            source = source,
             rawText = text,
             balance = balance,
-            reference = null,
+            reference = reference,
             fee = fee,
-            partyName = null
+            partyName = rawParty
         )
     }
 

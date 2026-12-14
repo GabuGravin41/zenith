@@ -27,6 +27,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.zenith.data.local.TransactionEntity
 import com.zenith.domain.model.Category
 import com.zenith.ui.MainViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,72 +50,72 @@ fun FinanceDashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Uni
         state = pullToRefreshState,
         modifier = Modifier.fillMaxSize()
     ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "Accounts",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Row {
-                    IconButton(onClick = { viewModel.togglePrivacyMode() }) {
-                        Icon(
-                            if (isPrivacyMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Privacy",
-                            tint = if (isPrivacyMode) MaterialTheme.colorScheme.primary else Color.Gray
-                        )
-                    }
-                    IconButton(onClick = { viewModel.manualScanSms(fullScan = true) }) {
-                        Icon(Icons.Default.Sync, contentDescription = "Full Sync SMS")
-                    }
-                }
-            }
-        }
-
-        item {
-            if (sourceBalances.isEmpty()) {
-                BalanceCard("Estimated Net", estimatedBalance, isPrivacyMode)
-            } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(sourceBalances.toList()) { (source, balance) ->
-                        BalanceCard(source, balance, isPrivacyMode, modifier = Modifier.width(280.dp))
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Accounts",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row {
+                        IconButton(onClick = { viewModel.togglePrivacyMode() }) {
+                            Icon(
+                                if (isPrivacyMode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Privacy",
+                                tint = if (isPrivacyMode) MaterialTheme.colorScheme.primary else Color.Gray
+                            )
+                        }
+                        IconButton(onClick = { viewModel.manualScanSms(fullScan = true) }) {
+                            Icon(Icons.Default.Sync, contentDescription = "Full Sync SMS")
+                        }
                     }
                 }
             }
-        }
 
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SummaryCard("Income", totalIn, isPrivacyMode, Icons.Default.TrendingUp, Color(0xFF10B981), Modifier.weight(1f))
-                SummaryCard("Expenses", totalOut, isPrivacyMode, Icons.Default.TrendingDown, Color(0xFFEF4444), Modifier.weight(1f))
-            }
-        }
-
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Recent Transactions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { onNavigate("transactions") }) {
-                    Text("See All")
+            item {
+                if (sourceBalances.isEmpty()) {
+                    BalanceCard("Estimated Net", estimatedBalance, isPrivacyMode)
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(sourceBalances.toList()) { (source, balance) ->
+                            BalanceCard(source, balance, isPrivacyMode, modifier = Modifier.width(280.dp))
+                        }
+                    }
                 }
             }
-        }
 
-        items(transactions.take(15)) { tx ->
-            TransactionRow(tx, isPrivacyMode, onClick = { onNavigate("transaction_detail/${tx.id}") })
-        }
-        
-        item { Spacer(Modifier.height(80.dp)) }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SummaryCard("Income", totalIn, isPrivacyMode, Icons.Default.TrendingUp, Color(0xFF10B981), Modifier.weight(1f))
+                    SummaryCard("Expenses", totalOut, isPrivacyMode, Icons.Default.TrendingDown, Color(0xFFEF4444), Modifier.weight(1f))
+                }
+            }
+
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recent Transactions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { onNavigate("transactions") }) {
+                        Text("See All")
+                    }
+                }
+            }
+
+            items(transactions.take(15)) { tx ->
+                TransactionRow(tx, isPrivacyMode, onClick = { onNavigate("transaction_detail/${tx.id}") })
+            }
+
+            item { Spacer(Modifier.height(80.dp)) }
+        } // end PullToRefreshBox
     }
-    } // end PullToRefreshBox
 }
 
 @Composable
@@ -216,9 +219,21 @@ fun TransactionsScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val transactions by viewModel.transactions.collectAsState()
     val isPrivacyMode by viewModel.isPrivacyModeEnabled.collectAsState()
     var selectedSource by remember { mutableStateOf("All") }
-    
+    var startDateMillis by remember { mutableStateOf<Long?>(null) }
+    var endDateMillis by remember { mutableStateOf<Long?>(null) }
+    var datePickerTarget by remember { mutableStateOf<String?>(null) }
+
     val sources = remember(transactions) { listOf("All") + transactions.map { it.source }.distinct() }
-    val filteredTransactions = remember(transactions, selectedSource) { if (selectedSource == "All") transactions else transactions.filter { it.source == selectedSource } }
+    val filteredTransactions = remember(transactions, selectedSource, startDateMillis, endDateMillis) {
+        transactions.filter { tx ->
+            val sourceMatches = selectedSource == "All" || tx.source == selectedSource
+            val afterStart = startDateMillis?.let { tx.date >= it } ?: true
+            val beforeEnd = endDateMillis?.let { tx.date <= it } ?: true
+            sourceMatches && afterStart && beforeEnd
+        }
+    }
+
+    val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -232,6 +247,58 @@ fun TransactionsScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
         LazyRow(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sources) { source ->
                 FilterChip(selected = selectedSource == source, onClick = { selectedSource = source }, label = { Text(source) })
+            }
+            item {
+                FilterChip(
+                    selected = startDateMillis != null,
+                    onClick = { datePickerTarget = "START" },
+                    label = { Text(startDateMillis?.let { "From ${dateFormatter.format(Date(it))}" } ?: "From date") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = endDateMillis != null,
+                    onClick = { datePickerTarget = "END" },
+                    label = { Text(endDateMillis?.let { "To ${dateFormatter.format(Date(it))}" } ?: "To date") }
+                )
+            }
+            if (startDateMillis != null || endDateMillis != null) {
+                item {
+                    AssistChip(onClick = { startDateMillis = null; endDateMillis = null }, label = { Text("Clear dates") })
+                }
+            }
+        }
+        if (datePickerTarget != null) {
+            val datePickerState = rememberDatePickerState(
+                initialSelectedDateMillis = if (datePickerTarget == "START") startDateMillis else endDateMillis
+            )
+            DatePickerDialog(
+                onDismissRequest = { datePickerTarget = null },
+                confirmButton = {
+                    TextButton(onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            if (datePickerTarget == "START") startDateMillis = millis
+                            else endDateMillis = millis + (24L * 60L * 60L * 1000L - 1L)
+                        }
+                        datePickerTarget = null
+                    }) { Text("Apply") }
+                },
+                dismissButton = { TextButton(onClick = { datePickerTarget = null }) { Text("Cancel") } }
+            ) { DatePicker(state = datePickerState) }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Date Range", style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = { datePickerTarget = "START" }) {
+                Text(
+                    text = "${startDateMillis?.let { dateFormatter.format(Date(it)) } ?: "Start Date"} - ${endDateMillis?.let { dateFormatter.format(Date(it)) } ?: "End Date"}",
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -125,4 +125,23 @@ class SmsParserTest {
         assertEquals(4000.0, nikki.sent, 0.01)
         assertEquals(57.0, nikki.totalFees, 0.01)
     }
+
+    @Test
+    fun parsesAdditionalBankSmsFormats() {
+        val dtbSms = "DTB: Your account has been debited with KES 2,350.00 to M-PESA on 14/12/2026. Available balance KES 18,000.00. Ref: DTB123456"
+        val dtbTx = SmsParser.parseSingleSms(dtbSms, "DTB", null)
+        assertNotNull(dtbTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.DTB, dtbTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.DEBIT, dtbTx.type)
+        assertEquals(2350.0, dtbTx.amount, 0.01)
+        assertEquals("M-PESA", dtbTx.partyName)
+
+        val familySms = "Family Bank: You have received KES 12,000.00 from JOHN DOE on 13/12/2026. Balance is KES 25,000.00. Transaction Id: FB998811"
+        val familyTx = SmsParser.parseSingleSms(familySms, "FamilyBank", null)
+        assertNotNull(familyTx)
+        assertEquals(com.zenith.domain.model.TransactionSource.FAMILY_BANK, familyTx!!.source)
+        assertEquals(com.zenith.domain.model.TransactionType.CREDIT, familyTx.type)
+        assertEquals(12000.0, familyTx.amount, 0.01)
+        assertEquals("JOHN DOE", familyTx.partyName)
+    }
 }

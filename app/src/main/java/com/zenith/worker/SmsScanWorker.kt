@@ -24,7 +24,7 @@ class SmsScanWorker(
 
     override suspend fun doWork(): Result = scanMutex.withLock {
         val isFullScan = inputData.getBoolean("full_scan", false)
-        val maxMessages = if (isFullScan) 20000 else 200
+        val maxMessages = if (isFullScan) Int.MAX_VALUE else 200
 
         val cursor = try {
             applicationContext.contentResolver.query(
@@ -59,7 +59,7 @@ class SmsScanWorker(
             
             var count = 0
 
-            while (it.moveToNext() && count < maxMessages) {
+            while (it.moveToNext() && (isFullScan || count < maxMessages)) {
                 val body = it.getString(bodyIndex) ?: ""
                 val address = if (addressIndex >= 0) it.getString(addressIndex) else null
                 val smsDate = if (dateIndex >= 0 && !it.isNull(dateIndex)) it.getLong(dateIndex) else null

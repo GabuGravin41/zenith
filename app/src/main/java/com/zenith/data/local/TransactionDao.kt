@@ -61,6 +61,12 @@ interface TransactionDao {
 
     @Query("SELECT description, SUM(fee) as totalFee, COUNT(*) as count FROM transactions WHERE fee > 0 GROUP BY description ORDER BY totalFee DESC")
     fun getFeesByMerchant(): Flow<List<MerchantFeeSummary>>
+
+    @Query("SELECT * FROM transactions WHERE date >= :startMillis AND date <= :endMillis ORDER BY date DESC")
+    fun getTransactionsByDateRange(startMillis: Long, endMillis: Long): Flow<List<TransactionEntity>>
+
+    @Query("SELECT * FROM transactions WHERE date >= :startMillis AND date <= :endMillis AND (partyName = :party OR description LIKE '%' || :party || '%') ORDER BY date DESC")
+    fun getTransactionsForPartyByDateRange(party: String, startMillis: Long, endMillis: Long): Flow<List<TransactionEntity>>
 }
 
 data class MerchantFeeSummary(
