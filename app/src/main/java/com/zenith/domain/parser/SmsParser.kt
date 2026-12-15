@@ -561,10 +561,10 @@ object SmsParser {
 
         // Determine CREDIT vs DEBIT accurately:
         // 1. Explicit outgoing Kenyan bank patterns FIRST:
-        //    - I&M: "Bank to M-PESA transfer of KES 16,100.00 to 0711... - Nicky ... successfully processed" -> DEBIT
-        //    - Equity: "Your transaction of Kshs. 3000.0 has been credited to 0711... Nicky" -> DEBIT (sent OUT of Equity!)
-        //    - NBK/Merchant receipt: "Your transaction of Ksh. 50.00 to FRANCIS ... has been received" -> DEBIT
-        //    - Boresha receipt: "KES 150.00 has been deposited to BRC CHEMIST" -> DEBIT
+        //    - I&M: "Bank to M-PESA transfer of KES 16,100.00 to 0700... - Alex ... successfully processed" -> DEBIT
+        //    - Equity: "Your transaction of Kshs. 3000.0 has been credited to 0700... Alex" -> DEBIT (sent OUT of Equity!)
+        //    - NBK/Merchant receipt: "Your transaction of Ksh. 50.00 to SAMPLE MERCHANT ... has been received" -> DEBIT
+        //    - Boresha receipt: "KES 150.00 has been deposited to ACME CHEMIST" -> DEBIT
         val type: TransactionType = when {
             imTransferMatch != null -> TransactionType.DEBIT
             equityCreditedToMatch != null && !lower.contains("credited to your") -> TransactionType.DEBIT

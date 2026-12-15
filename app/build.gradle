@@ -9,7 +9,7 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.zenith"
+        applicationId "com.doh.zenith"
         minSdk 24
         targetSdk 35
         versionCode 1

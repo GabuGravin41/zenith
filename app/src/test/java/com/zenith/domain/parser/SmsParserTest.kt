@@ -11,11 +11,11 @@ class SmsParserTest {
     @Test
     fun parsesRealMpesaDatesAccurately() {
         val samples = listOf(
-            "UIJHU6QWJY Confirmed. Ksh40.00 sent to CHRISPINE  OKOTH on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10. Transaction cost, Ksh0.00." to Triple(2026, Calendar.SEPTEMBER, 19),
-            "TIA7BVKNMP Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.SEPTEMBER, 10),
-            "TG863HQ0W8 Confirmed. Ksh20.00 paid to Kelvin Nambikhwa Jomo. on 8/7/25 at 10:58 AM.New M-PESA balance is Ksh4,814.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JULY, 8),
-            "UD8HUBRV51 Confirmed. Ksh23.00 paid to TINGG. on 8/4/26 at 7:46 AM.New M-PESA balance is Ksh572.00. Transaction cost, Ksh0.00." to Triple(2026, Calendar.APRIL, 8),
-            "TFH1BIGQ8H Confirmed. Ksh20.00 sent to SAFARICOM DATA BUNDLES for account SAFARICOM DATA BUNDLES on 17/6/25 at 10:25 PM. New M-PESA balance is Ksh6,688.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JUNE, 17)
+            "AA1BB2CC3D Confirmed. Ksh40.00 sent to ALEX  KAMAU on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10. Transaction cost, Ksh0.00." to Triple(2026, Calendar.SEPTEMBER, 19),
+            "BB2CC3DD4E Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.SEPTEMBER, 10),
+            "CC3DD4EE5F Confirmed. Ksh20.00 paid to Brian Otieno Wanjiku. on 8/7/25 at 10:58 AM.New M-PESA balance is Ksh4,814.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JULY, 8),
+            "DD4EE5FF6G Confirmed. Ksh23.00 paid to TINGG. on 8/4/26 at 7:46 AM.New M-PESA balance is Ksh572.00. Transaction cost, Ksh0.00." to Triple(2026, Calendar.APRIL, 8),
+            "EE5FF6GG7H Confirmed. Ksh20.00 sent to SAFARICOM DATA BUNDLES for account SAFARICOM DATA BUNDLES on 17/6/25 at 10:25 PM. New M-PESA balance is Ksh6,688.00. Transaction cost, Ksh0.00." to Triple(2025, Calendar.JUNE, 17)
         )
 
         for ((sms, expected) in samples) {
@@ -30,8 +30,8 @@ class SmsParserTest {
 
     @Test
     fun concurrentParsingNeverCorruptsDates() {
-        val sms1 = "UIJHU6QWJY Confirmed. Ksh40.00 sent to CHRISPINE  OKOTH on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10."
-        val sms2 = "TIA7BVKNMP Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00."
+        val sms1 = "AA1BB2CC3D Confirmed. Ksh40.00 sent to ALEX  KAMAU on 19/9/26 at 5:33 PM. New M-PESA balance is Ksh3,409.10."
+        val sms2 = "BB2CC3DD4E Confirmed. Ksh20.00 sent to Safaricom Offers for account Tunukiwa on 10/9/25 at 8:09 PM. New M-PESA balance is Ksh2,448.00."
 
         val pool = Executors.newFixedThreadPool(8)
         val tasks = (1..400).map { i ->
@@ -58,9 +58,9 @@ class SmsParserTest {
 
     @Test
     fun cleansPartyNamesOfPhonesAndExtraSpaces() {
-        val sms = "UK9MU1WW5V Confirmed.You have received Ksh55.00 from Anis  Ali 0705***296 on 9/11/26 at 3:56 PM New M-PESA balance is Ksh1,113.77."
+        val sms = "FF6GG7HH8J Confirmed.You have received Ksh55.00 from Samira  Hassan 0700***123 on 9/11/26 at 3:56 PM New M-PESA balance is Ksh1,113.77."
         val tx = SmsParser.parseSingleSms(sms, "MPESA", null)!!
-        assertEquals("Anis Ali", tx.partyName)
+        assertEquals("Samira Hassan", tx.partyName)
         assertEquals(1113.77, tx.balance!!, 0.01)
     }
 
@@ -101,29 +101,29 @@ class SmsParserTest {
             ),
             com.zenith.data.local.TransactionEntity(
                 id = "3", date = 1700002000000L, amount = 1500.0, type = "CREDIT",
-                description = "Received from Nikki Nyouncho", category = "TRANSFER", source = "MPESA",
-                rawText = "", fee = 0.0, partyName = "Nikki Nyouncho"
+                description = "Received from Alex Kamau", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 0.0, partyName = "Alex Kamau"
             ),
             com.zenith.data.local.TransactionEntity(
                 id = "4", date = 1700003000000L, amount = 4000.0, type = "DEBIT",
-                description = "Sent to NIKKI NYOUNCHO", category = "TRANSFER", source = "MPESA",
-                rawText = "", fee = 57.0, partyName = "NIKKI NYOUNCHO"
+                description = "Sent to ALEX KAMAU", category = "TRANSFER", source = "MPESA",
+                rawText = "", fee = 57.0, partyName = "ALEX KAMAU"
             )
         )
 
         val ledgers = com.zenith.domain.PartyLedgerEngine.buildLedgers(txs, emptyList())
         val equity = ledgers.find { it.name.contains("Equity", ignoreCase = true) }!!
-        val nikki = ledgers.find { it.name.contains("Nikki", ignoreCase = true) }!!
+        val alex = ledgers.find { it.name.contains("Alex", ignoreCase = true) }!!
 
         assertTrue("Equity should auto-detect as self bank", equity.isSelfAccount)
         assertEquals(3000.0, equity.net, 0.01)
         assertEquals(33.0, equity.totalFees, 0.01)
 
-        assertFalse("Nikki should be a person, not a bank", nikki.isSelfAccount)
-        assertEquals(2500.0, nikki.net, 0.01)
-        assertEquals(1500.0, nikki.received, 0.01)
-        assertEquals(4000.0, nikki.sent, 0.01)
-        assertEquals(57.0, nikki.totalFees, 0.01)
+        assertFalse("Alex should be a person, not a bank", alex.isSelfAccount)
+        assertEquals(2500.0, alex.net, 0.01)
+        assertEquals(1500.0, alex.received, 0.01)
+        assertEquals(4000.0, alex.sent, 0.01)
+        assertEquals(57.0, alex.totalFees, 0.01)
     }
 
     @Test
@@ -175,14 +175,14 @@ class SmsParserTest {
 
     @Test
     fun parsesRealEquityDeposits() {
-        val sms = "Dear DALTON OMONDI OPONDO, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of DALTON OMONDI OPONDO Ref. Number UL5HU4HFHV on 05-12-2026 at 17:08. Thank you."
+        val sms = "Dear JANE WANJIKU DOE, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of JANE WANJIKU DOE Ref. Number EQ9AA8BB7C on 05-12-2026 at 17:08. Thank you."
         val tx = SmsParser.parseSingleSms(sms, "Equity Bank", null)
         assertNotNull(tx)
         assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, tx!!.source)
         assertEquals(com.zenith.domain.model.TransactionType.CREDIT, tx.type)
         assertEquals(4000.0, tx.amount, 0.01)
-        assertEquals("UL5HU4HFHV", tx.reference)
-        assertEquals("DALTON OMONDI OPONDO", tx.partyName)
+        assertEquals("EQ9AA8BB7C", tx.reference)
+        assertEquals("JANE WANJIKU DOE", tx.partyName)
     }
 
     @Test
@@ -211,14 +211,14 @@ class SmsParserTest {
 
     @Test
     fun mpesaAndEquityWithSameReferenceDoNotCollide() {
-        val mpesaSms = "UL5HU4HFHV Confirmed. Ksh4,000.00 sent to Equity Bank for account 0123456 on 5/12/26 at 5:08 PM. New M-PESA balance is Ksh1,200.00. Transaction cost, Ksh33.00."
-        val equitySms = "Dear DALTON OMONDI OPONDO, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of DALTON OMONDI OPONDO Ref. Number UL5HU4HFHV on 05-12-2026 at 17:08. Thank you."
+        val mpesaSms = "EQ9AA8BB7C Confirmed. Ksh4,000.00 sent to Equity Bank for account 0123456 on 5/12/26 at 5:08 PM. New M-PESA balance is Ksh1,200.00. Transaction cost, Ksh33.00."
+        val equitySms = "Dear JANE WANJIKU DOE, Your transaction of KES. 4,000.00 has successfully been deposited to Equity Account in favor of JANE WANJIKU DOE Ref. Number EQ9AA8BB7C on 05-12-2026 at 17:08. Thank you."
 
         val mpesaTx = SmsParser.parseSingleSms(mpesaSms, "MPESA", null)!!
         val equityTx = SmsParser.parseSingleSms(equitySms, "Equity Bank", null)!!
 
         assertNotEquals(
-            "M-Pesa and Equity sharing ref UL5HU4HFHV must have distinct IDs so SQLite does not drop the bank SMS",
+            "M-Pesa and Equity sharing ref EQ9AA8BB7C must have distinct IDs so SQLite does not drop the bank SMS",
             mpesaTx.id,
             equityTx.id
         )
@@ -343,35 +343,35 @@ class SmsParserTest {
 
     @Test
     fun parsesVerbatimImBankEquityAndBlocksSafaricomPromoSpam() {
-        // 1. Real I&M Bank -> M-Pesa transfer to Nicky Mokaya Nyauncho
-        val imTransfer = "Bank to M-PESA transfer of KES 16,100.00 to 0711665779 - Nicky Mokaya Nyauncho successfully processed. Transaction Ref ID: 6139WVQG9217. M-PESA Ref ID: ULC7V6FM66."
+        // 1. I&M Bank -> M-Pesa transfer format
+        val imTransfer = "Bank to M-PESA transfer of KES 16,100.00 to 0700123456 - Alex Kamau Mwangi successfully processed. Transaction Ref ID: 9988ABCD1234. M-PESA Ref ID: MM1NN2PP3Q."
         val imTx = SmsParser.parseSingleSms(imTransfer, "IANDMBANK", null)
         assertNotNull(imTx)
         assertEquals(com.zenith.domain.model.TransactionSource.IM_BANK, imTx!!.source)
         assertEquals(com.zenith.domain.model.TransactionType.DEBIT, imTx.type)
         assertEquals(16100.0, imTx.amount, 0.01)
-        assertEquals("Nicky Mokaya Nyauncho", imTx.partyName)
-        assertEquals("6139WVQG9217", imTx.reference)
+        assertEquals("Alex Kamau Mwangi", imTx.partyName)
+        assertEquals("9988ABCD1234", imTx.reference)
 
-        // 2. Real I&M Bank paid to with (Acc ...)
-        val imPaid = "KES 80.00 paid to SAMUEL NGIGI MWANGI (Acc 11131) on 14/02/26 at 08:08 PM Ref: UBEHU6KJBO. Enquiries, call 0719088000."
+        // 2. I&M Bank paid to with (Acc ...)
+        val imPaid = "KES 80.00 paid to DAVID KIPROP BETT (Acc 99001) on 14/02/26 at 08:08 PM Ref: XX1YY2ZZ3A. Enquiries, call 0700000000."
         val imPaidTx = SmsParser.parseSingleSms(imPaid, "IANDMBANK", null)!!
-        assertEquals("SAMUEL NGIGI MWANGI", imPaidTx.partyName)
+        assertEquals("DAVID KIPROP BETT", imPaidTx.partyName)
         assertEquals(com.zenith.domain.model.TransactionType.DEBIT, imPaidTx.type)
 
-        // 3. Real I&M Bank received from "... - KES ACC"
-        val imRecv = "You have received KES 1,000.00 from IAN MUHUHU CHEGE - KES ACC. Transaction Ref ID: 3497XKMM9631. Mpesa Ref ID: UB9HU648."
+        // 3. I&M Bank received from "... - KES ACC"
+        val imRecv = "You have received KES 1,000.00 from PETER OCHIENG OTIENO - KES ACC. Transaction Ref ID: 5544EFGH6789. Mpesa Ref ID: RR1SS2TT3U."
         val imRecvTx = SmsParser.parseSingleSms(imRecv, "IANDMBANK", null)!!
         assertEquals(com.zenith.domain.model.TransactionType.CREDIT, imRecvTx.type)
-        assertEquals("IAN MUHUHU CHEGE", imRecvTx.partyName)
+        assertEquals("PETER OCHIENG OTIENO", imRecvTx.partyName)
 
-        // 4. Real Equity Bank outgoing "has been credited to <phone> <Name>" MUST be DEBIT!
-        val eqOut = "Your transaction of Kshs. 5000.0  has been credited to  0711665779  Nicky Mokaya Nyauncho. Ref.  EQAA90EB6267A62. MPESA"
+        // 4. Equity Bank outgoing "has been credited to <phone> <Name>" MUST be DEBIT!
+        val eqOut = "Your transaction of Kshs. 5000.0  has been credited to  0700123456  Alex Kamau Mwangi. Ref.  EQ0011AA2233B44. MPESA"
         val eqOutTx = SmsParser.parseSingleSms(eqOut, "Equity Bank", null)!!
         assertEquals(com.zenith.domain.model.TransactionSource.EQUITY, eqOutTx.source)
         assertEquals("Equity 'credited to <person>' must be DEBIT", com.zenith.domain.model.TransactionType.DEBIT, eqOutTx.type)
         assertEquals(5000.0, eqOutTx.amount, 0.01)
-        assertEquals("Nicky Mokaya Nyauncho", eqOutTx.partyName)
+        assertEquals("Alex Kamau Mwangi", eqOutTx.partyName)
 
         // 5. Promo spam must be ignored completely
         val promo1 = "Pata More na M-PESA Business Till! Good news! ALL Transactions up to Ksh 500 are NOW FREE, making it now more affordable"
@@ -396,32 +396,32 @@ class SmsParserTest {
         val afterAgreement2 = agreementStart + 10L * 24 * 60 * 60 * 1000L
 
         val plan = com.zenith.data.local.RepaymentPlanEntity(
-            partyName = "Nicky Mokaya Nyauncho",
+            partyName = "Alex Kamau Mwangi",
             direction = "OWES_ME",
             agreedAmount = 95000.0,
             agreementDate = agreementStart,
             manualPaidAmount = 5000.0,
             frequency = "Monthly",
-            notes = "Lost 80k initial capital; agreed to repay 95k"
+            notes = "Agreed installment repayment plan"
         )
 
         val txs = listOf(
             // Old payment BEFORE the agreement date -> must NOT count toward the 95k repayment
             com.zenith.data.local.TransactionEntity(
                 id = "old", date = beforeAgreement, amount = 12000.0, type = "CREDIT",
-                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
-                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+                description = "Received from Alex Kamau Mwangi", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Alex Kamau Mwangi"
             ),
             // Two repayments AFTER agreement date -> 10k + 15k = 25k via SMS
             com.zenith.data.local.TransactionEntity(
                 id = "r1", date = afterAgreement1, amount = 10000.0, type = "CREDIT",
-                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
-                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+                description = "Received from Alex Kamau Mwangi", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Alex Kamau Mwangi"
             ),
             com.zenith.data.local.TransactionEntity(
                 id = "r2", date = afterAgreement2, amount = 15000.0, type = "CREDIT",
-                description = "Received from Nicky Mokaya Nyauncho", category = "TRANSFER",
-                source = "MPESA", rawText = "", partyName = "Nicky Mokaya Nyauncho"
+                description = "Received from Alex Kamau Mwangi", category = "TRANSFER",
+                source = "MPESA", rawText = "", partyName = "Alex Kamau Mwangi"
             )
         )
 
